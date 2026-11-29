@@ -78,6 +78,13 @@ Phần lớn mục chuyển từ backlog của app ProxyDivert ngày 2026-11-08.
 - **Cách sửa:** sửa ở submodule WinDivert: ghi verdict trước khi gọi callback, hoặc `AddProcess` bỏ qua khi `AcceptPid` đang xử lý cùng pid; hoặc `ShouldRedirect` trả verdict thay vì raise sự kiện trong callback.
 - **Ngày ghi:** 2026-09-08 (kiểm lại 2026-09-11).
 
+### [Vừa] UDP relay mặc định (không có handler) chỉ đi một chiều: reply của đích thật bị bỏ
+
+- **Vấn đề:** `UdpUpstream` mở một `UdpClient` riêng rồi gửi datagram tới đích thật, nhưng không có vòng `ReceiveAsync` nào trên socket đó. Reply từ đích thật đi về cổng ngẫu nhiên của socket upstream, không qua relay listener nên NAT chiều về cũng không thấy. Comment "handled by PacketInterceptor when a reply arrives" không đúng với code hiện tại. Khác với B5 (B5 nói về khoá upstream theo cổng và đích bị đóng băng): mục này là chiều về hoàn toàn không có.
+- **Vị trí:** [UdpRelayServer.cs:132-150](../src/TqkLibrary.WinDivert.Redirect/UdpRelayServer.cs#L132-L150), nơi gọi ở [:91-95](../src/TqkLibrary.WinDivert.Redirect/UdpRelayServer.cs#L91-L95).
+- **Vì sao:** người dùng thư viện bật `RedirectProtocol.Udp` mà không có `UdpDatagramHandler` (hoặc handler trả payload để relay tự gửi) thì DNS/QUIC/game của process đích không bao giờ nhận được trả lời. Cần một vòng nhận cho mỗi upstream, chuyển reply qua `InjectReplyToProcessAsync`; nếu không thì ghi rõ trong doc là bắt buộc phải có handler.
+- **Ngày ghi:** 2026-11-30.
+
 ### B5. UDP relay khoá upstream theo cổng nguồn, đích đóng băng lần đầu (Vừa)
 
 - **Vấn đề:** `GetOrAdd(UpstreamKey(srcPort, family), _ => new UdpUpstream(entry.OriginalDestination))`: một socket UDP nói với nhiều đích (DNS nhiều server, QUIC, STUN) thì datagram thứ hai trở đi gửi sai địa chỉ. `_upstreams` không bao giờ evict. Trong ProxyDivert nhánh này chỉ chạm khi `HandleUdpDatagram` trả payload ở trường hợp Direct-sau-redirect hiếm ([UdpFlowRouter.cs](../../../src/ProxyDivert.Core/Engine/UdpFlowRouter.cs)), còn proxy/VPN đi qua `UdpProxyForwarder`; vẫn là lỗi thư viện.
