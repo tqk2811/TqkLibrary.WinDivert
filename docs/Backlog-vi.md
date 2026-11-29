@@ -212,3 +212,24 @@ Phần lớn mục chuyển từ backlog của app ProxyDivert ngày 2026-11-08.
 - **Vì sao:** không publish/validate NuGet độc lập được; reconcile/pre-populate (nguồn mọi bug race) không test được dù `IWinDivertHandleFactory` đã fake được.
 - **Cách sửa:** dời 7 file vào `src/TqkLibrary.WinDivert.Tests` (+ `.Redirect.Tests`), `RawTcpPackets.cs` thành helper chung; `IKernelConnectionTable` + `IClock` inject qua `ISocketTrackerFactory`. Test được ngay không cần driver: `PacketPump` (fake handle), relay servers (loopback thật + `NatTable` seed), `DnsOverHttpsMiddleware` (fake resolver + recording injector), `ProcessRedirector` (5 factory fake).
 - **Ngày ghi:** 2026-09-08.
+
+### [Cao] UDP relay chết hẳn khi gặp WSAECONNRESET (ICMP port unreachable) trên listener
+
+- Vấn đề: `ReceiveLoop` thoát (`return`) với mọi `SocketException`. Trên Windows, socket UDP mặc định nhận ICMP "port unreachable" của một lần `SendAsync` trước (vd `InjectReplyToProcessAsync` tới cổng process đã đóng) thành `SocketException` 10054 ở lần `ReceiveAsync` kế tiếp; vòng nhận dừng, relay UDP ngừng nhận mọi datagram mà không log, engine không biết.
+- Vị trí: `src/TqkLibrary.WinDivert.Redirect/UdpRelayServer.cs:72`
+- Vì sao: một lần process đóng socket UDP trước khi reply về là đủ giết toàn bộ chuyển hướng UDP. Sửa: tắt `SIO_UDP_CONNRESET` (`IOControl(-1744830452, [0], null)`) trên cả hai listener và chỉ `continue` với `ConnectionReset`, các lỗi khác thì log.
+- Ngày ghi: 2026-11-30
+
+### [Vừa] `UdpDatagramHandler` chạy đồng bộ trong vòng nhận của relay UDP
+
+- Vấn đề: `_handler(dg, ct)` gọi thẳng trong `ReceiveLoop`, không bọc try/catch; handler chậm (vd chờ proxy) chặn mọi datagram của mọi flow trên listener đó, handler ném lỗi thì exception thoát khỏi vòng (Task.Run nuốt) và relay UDP dừng hẳn.
+- Vị trí: `src/TqkLibrary.WinDivert.Redirect/UdpRelayServer.cs:86`
+- Vì sao: một datagram lỗi/handler lỗi làm chết relay. Sửa: bọc try/catch + log quanh handler, và ghi rõ trong doc handler phải nhanh (hoặc đổi sang delegate async).
+- Ngày ghi: 2026-11-30
+
+### [Thấp] `TcpRelayServer` thêm kết nối vào `_accepted` sau `Task.Run`, hở khe với `Dispose`
+
+- Vấn đề: client được accept rồi mới `Task.Run(HandleAsync)`, trong đó mới `_accepted[client] = 0`. `Dispose` duyệt `_accepted` trong khe này thì bỏ sót client; client đó chỉ đóng khi handler tự thấy token, có thể sau khi NAT stage đã dừng (đúng điều comment của `Dispose` muốn tránh).
+- Vị trí: `src/TqkLibrary.WinDivert.Redirect/TcpRelayServer.cs:112`, `:125`
+- Vì sao: hiếm, chỉ lúc tắt. Sửa: thêm vào `_accepted` ngay trong `AcceptLoop` trước `Task.Run`, và sau khi thêm kiểm `ct.IsCancellationRequested` thì đóng luôn.
+- Ngày ghi: 2026-11-30
