@@ -71,6 +71,13 @@ Phần lớn mục chuyển từ backlog của app ProxyDivert ngày 2026-11-08.
 - **Cách sửa:** sửa ở submodule WinDivert: ghi verdict trước khi gọi callback, hoặc `AddProcess` bỏ qua khi `AcceptPid` đang xử lý cùng pid; hoặc `ShouldRedirect` trả verdict thay vì raise sự kiện trong callback.
 - **Ngày ghi:** 2026-09-08 (kiểm lại 2026-09-11).
 
+### [Vừa] UDP relay mặc định (không có handler) chỉ đi một chiều: reply của đích thật bị bỏ
+
+- **Vấn đề:** `UdpUpstream` mở một `UdpClient` riêng rồi gửi datagram tới đích thật, nhưng không có vòng `ReceiveAsync` nào trên socket đó. Reply từ đích thật đi về cổng ngẫu nhiên của socket upstream, không qua relay listener nên NAT chiều về cũng không thấy. Comment "handled by PacketInterceptor when a reply arrives" không đúng với code hiện tại. Khác với B5 (B5 nói về khoá upstream theo cổng và đích bị đóng băng): mục này là chiều về hoàn toàn không có.
+- **Vị trí:** [UdpRelayServer.cs:132-150](../src/TqkLibrary.WinDivert.Redirect/UdpRelayServer.cs#L132-L150), nơi gọi ở [:91-95](../src/TqkLibrary.WinDivert.Redirect/UdpRelayServer.cs#L91-L95).
+- **Vì sao:** người dùng thư viện bật `RedirectProtocol.Udp` mà không có `UdpDatagramHandler` (hoặc handler trả payload để relay tự gửi) thì DNS/QUIC/game của process đích không bao giờ nhận được trả lời. Cần một vòng nhận cho mỗi upstream, chuyển reply qua `InjectReplyToProcessAsync`; nếu không thì ghi rõ trong doc là bắt buộc phải có handler.
+- **Ngày ghi:** 2026-11-30.
+
 ### B5. UDP relay khoá upstream theo cổng nguồn, đích đóng băng lần đầu (Vừa)
 
 - **Vấn đề:** `GetOrAdd(UpstreamKey(srcPort, family), _ => new UdpUpstream(entry.OriginalDestination))`: một socket UDP nói với nhiều đích (DNS nhiều server, QUIC, STUN) thì datagram thứ hai trở đi gửi sai địa chỉ. `_upstreams` không bao giờ evict. Trong ProxyDivert nhánh này chỉ chạm khi `HandleUdpDatagram` trả payload ở trường hợp Direct-sau-redirect hiếm ([UdpFlowRouter.cs](../../../src/ProxyDivert.Core/Engine/UdpFlowRouter.cs)), còn proxy/VPN đi qua `UdpProxyForwarder`; vẫn là lỗi thư viện.
@@ -186,3 +193,73 @@ Phần lớn mục chuyển từ backlog của app ProxyDivert ngày 2026-11-08.
 - **Vì sao:** không publish/validate NuGet độc lập được; reconcile/pre-populate (nguồn mọi bug race) không test được dù `IWinDivertHandleFactory` đã fake được.
 - **Cách sửa:** dời 7 file vào `src/TqkLibrary.WinDivert.Tests` (+ `.Redirect.Tests`), `RawTcpPackets.cs` thành helper chung; `IKernelConnectionTable` + `IClock` inject qua `ISocketTrackerFactory`. Test được ngay không cần driver: `PacketPump` (fake handle), relay servers (loopback thật + `NatTable` seed), `DnsOverHttpsMiddleware` (fake resolver + recording injector), `ProcessRedirector` (5 factory fake).
 - **Ngày ghi:** 2026-09-08.
+
+### [Cao] UDP relay chết hẳn khi gặp WSAECONNRESET (ICMP port unreachable) trên listener
+
+- Vấn đề: `ReceiveLoop` thoát (`return`) với mọi `SocketException`. Trên Windows, socket UDP mặc định nhận ICMP "port unreachable" của một lần `SendAsync` trước (vd `InjectReplyToProcessAsync` tới cổng process đã đóng) thành `SocketException` 10054 ở lần `ReceiveAsync` kế tiếp; vòng nhận dừng, relay UDP ngừng nhận mọi datagram mà không log, engine không biết.
+- Vị trí: `src/TqkLibrary.WinDivert.Redirect/UdpRelayServer.cs:72`
+- Vì sao: một lần process đóng socket UDP trước khi reply về là đủ giết toàn bộ chuyển hướng UDP. Sửa: tắt `SIO_UDP_CONNRESET` (`IOControl(-1744830452, [0], null)`) trên cả hai listener và chỉ `continue` với `ConnectionReset`, các lỗi khác thì log.
+- Ngày ghi: 2026-11-30
+
+### [Vừa] `UdpDatagramHandler` chạy đồng bộ trong vòng nhận của relay UDP
+
+- Vấn đề: `_handler(dg, ct)` gọi thẳng trong `ReceiveLoop`, không bọc try/catch; handler chậm (vd chờ proxy) chặn mọi datagram của mọi flow trên listener đó, handler ném lỗi thì exception thoát khỏi vòng (Task.Run nuốt) và relay UDP dừng hẳn.
+- Vị trí: `src/TqkLibrary.WinDivert.Redirect/UdpRelayServer.cs:86`
+- Vì sao: một datagram lỗi/handler lỗi làm chết relay. Sửa: bọc try/catch + log quanh handler, và ghi rõ trong doc handler phải nhanh (hoặc đổi sang delegate async).
+- Ngày ghi: 2026-11-30
+
+### [Thấp] `TcpRelayServer` thêm kết nối vào `_accepted` sau `Task.Run`, hở khe với `Dispose`
+
+- Vấn đề: client được accept rồi mới `Task.Run(HandleAsync)`, trong đó mới `_accepted[client] = 0`. `Dispose` duyệt `_accepted` trong khe này thì bỏ sót client; client đó chỉ đóng khi handler tự thấy token, có thể sau khi NAT stage đã dừng (đúng điều comment của `Dispose` muốn tránh).
+- Vị trí: `src/TqkLibrary.WinDivert.Redirect/TcpRelayServer.cs:112`, `:125`
+- Vì sao: hiếm, chỉ lúc tắt. Sửa: thêm vào `_accepted` ngay trong `AcceptLoop` trước `Task.Run`, và sau khi thêm kiểm `ct.IsCancellationRequested` thì đóng luôn.
+- Ngày ghi: 2026-11-30
+
+### [Vừa] Kết nối inbound (process mục tiêu `accept`) bị NAT coi là escaped flow: bị drop/reset khi bật `BlockEscapedFlows`
+
+- Vấn đề: reconcile/pre-populate đọc bảng TCP kernel lấy mọi dòng không phải LISTEN, nên kết nối do process mục tiêu `accept` (server P2P, game host, debug port) cũng vào `_tcpFlows`. Gói egress của chúng (SYN-ACK, data) không phải SYN mở đầu và không có NAT entry nên đi vào `HandleEscapedFlow`: mặc định thì cảnh báo "lộ IP thật" cho từng kết nối (sai, kết nối inbound vốn không proxy được), bật `BlockEscapedFlows` thì mọi kết nối inbound của process chết; `ResetEscapedFlows` cũng đánh dấu RST chúng.
+- Vị trí: `src/TqkLibrary.WinDivert.Redirect/NatRedirectMiddleware.cs:237`, `src/TqkLibrary.WinDivert/Native/IpHlpApi.cs:217`, `src/TqkLibrary.WinDivert.Redirect/ProcessRedirector.cs:139`
+- Vì sao: chặn nhầm tính năng server của app mục tiêu, không có cách phân biệt. Sửa: ghi nhận hướng của flow (SocketAccept/SocketListen hoặc local port trùng một dòng LISTEN của cùng pid) và cho kết nối inbound đi thẳng, không xếp vào escaped.
+- Ngày ghi: 2026-11-30
+
+### [Vừa] `SocketTracker`: flow TCP và bind UDP không nhận được `SocketClose` thì nằm mãi, cổng tái dùng bởi process khác bị redirect nhầm
+
+- Vấn đề: flow TCP chỉ hết hạn khi có `SocketClose`; bind UDP chỉ gỡ khi `SocketClose` khớp đúng `(local, port)` hoặc `RemoveProcess`. Reconcile/pre-populate chỉ THÊM, không bao giờ đối chiếu để gỡ dòng đã biến mất khỏi bảng kernel. Handle SOCKET sniff để queue mặc định (không `SetParam` như handle NETWORK) nên lúc dồn sự kiện driver bỏ event, và bind UDP có địa chỉ local khác lúc close (bind ANY rồi close báo IP cụ thể) cũng lọt. Hậu quả: bảng lớn dần suốt phiên, và khi Windows cấp lại cổng UDP/4-tuple đó cho một process không theo dõi thì `IsTrackedUdp` trả true, traffic của process đó bị đưa vào relay với pid cũ.
+- Vị trí: `src/TqkLibrary.WinDivert/Flow/SocketTracker.cs:658-684`, `src/TqkLibrary.WinDivert/Flow/SocketTracker.cs:470-506`, `src/TqkLibrary.WinDivert/Flow/SocketTracker.cs:584-614`
+- Vì sao: rò tài nguyên và redirect nhầm traffic của process khác. Sửa: trong `CleanupLoop` định kỳ quét bảng kernel cho các pid đang theo dõi và gỡ flow/bind không còn (hoặc bind không còn đúng pid), và đặt queue sâu hơn cho handle SOCKET.
+- Ngày ghi: 2026-11-30
+
+### [Vừa] Câu trả lời DoH được tiêm vào máy mà không kiểm kích thước/ID: tràn trường length 16 bit, không cắt TC
+
+- Vấn đề: `DohResolver` đọc body không giới hạn (`ReadAsByteArrayAsync`), `DnsOverHttpsMiddleware` tiêm thẳng mà không kiểm ID khớp query, không kiểm độ dài. `DnsReplyPacketBuilder` ghi `total`/`udpLen` bằng ép `(byte)`: body > 65507 B (IPv4) hay > 65527 B (IPv6) cho ra gói có Total Length/UDP Length sai. Cũng không cắt và đặt bit TC khi câu trả lời vượt 512 B (query không EDNS) hoặc vượt kích thước EDNS client khai báo, trái RFC 1035/6891, client nhận datagram lớn hơn nó chịu được.
+- Vị trí: `src/TqkLibrary.WinDivert.SecureDns/DohResolver.cs:94`, `src/TqkLibrary.WinDivert.SecureDns/DnsOverHttpsMiddleware.cs:337`, `src/TqkLibrary.WinDivert.SecureDns/DnsReplyPacketBuilder.cs:44`
+- Vì sao: endpoint lỗi/độc hại hoặc câu trả lời lớn (TXT, DNSSEC) sinh gói hỏng hoặc tốn bộ nhớ. Sửa: giới hạn body (vd 65535 B), kiểm ID và QR, nếu vượt giới hạn UDP của client thì trả bản cắt với TC=1 để client hỏi lại qua TCP.
+- Ngày ghi: 2026-11-30
+
+### [Vừa] `PacketPump.Inject` (API `IPacketInjector` công khai) gọi `WinDivertHelperCalcChecksums` mà không kiểm `length <= buffer.Length`
+
+- Vấn đề: `Inject` gọi `CalcChecksums` trước `TrySend`; chỉ `TrySend` kiểm `length`, còn `WinDivertHandle.CalcChecksums` ghim mảng rồi đưa `length` thẳng xuống native. Middleware bên thứ ba truyền `length` lớn hơn mảng thì hàm native đọc và GHI (trường checksum) ra ngoài mảng managed, hỏng heap; `catch` trong `Inject` không cứu được.
+- Vị trí: `src/TqkLibrary.WinDivert/Pipeline/PacketPump.cs:312-319`, `src/TqkLibrary.WinDivert/Native/WinDivertHandle.cs:69`
+- Vì sao: P/Invoke không kiểm biên trên đường nhận input từ code bên ngoài. Sửa: kiểm `(uint)length > buffer.Length` ném `ArgumentOutOfRangeException` trong `CalcChecksums` (và đầu `Inject`).
+- Ngày ghi: 2026-11-30
+
+### [Thấp] `CleanupLoop` có thể xoá flow TCP vừa được `SocketConnect` mở lại; mở lại không bắn `TcpConnectEstablished`
+
+- Vấn đề: cleanup đọc `ExpireTick` của state cũ rồi `TryRemove(kv.Key)` theo khoá; nếu giữa hai bước `SocketConnect` đã ghi đè `_tcpFlows[key] = new TcpFlowState(pid)` thì state live mới bị xoá. Ngoài ra khi key đang trong grace (đã bắn `TcpConnectClosed`, NAT đã `MarkClosed`) mà connect lại, `added == false` nên không bắn `TcpConnectEstablished`, phía đăng ký thấy flow đã đóng.
+- Vị trí: `src/TqkLibrary.WinDivert/Flow/SocketTracker.cs:593-601`, `src/TqkLibrary.WinDivert/Flow/SocketTracker.cs:649-654`
+- Vì sao: hiếm (cần trùng 4-tuple trong 30 s). Sửa: `TryRemove(KeyValuePair(key, state))` đúng instance đã đọc; bắn Established khi thay thế một state đang closing.
+- Ngày ghi: 2026-11-30
+
+### [Thấp] Pipeline ném exception thì pump `Pass` gói có thể đã bị ghi một phần, không tính lại checksum
+
+- Vấn đề: khi `_pipeline(ctx)` ném, pump đặt `Disposition = Pass` rồi gửi buffer hiện tại. Nếu stage đã `SetSource`/`SetDestination` hoặc ghi incremental trước khi ném thì gói đi ra với địa chỉ nửa cũ nửa mới và checksum sai (đường Pass không gọi `CalcChecksums`).
+- Vị trí: `src/TqkLibrary.WinDivert/Pipeline/PacketPump.cs:196-204`
+- Vì sao: gói rác ra mạng thay vì gói gốc. Sửa: khi pipeline ném thì Drop (an toàn hơn), hoặc giữ bản sao header gốc để khôi phục trước khi Pass.
+- Ngày ghi: 2026-11-30
+
+### [Thấp] `EscapedFlowBlocklist.Add` xoá sạch danh sách khi đầy, `ResetEscapedFlows` báo số sai
+
+- Vấn đề: đạt `Capacity` (4096) thì `Add` gọi `Clear()`, nên `ResetEscapedFlows` trên máy nhiều flow quên mất các flow đã đánh dấu trước đó nhưng vẫn cộng vào `marked`.
+- Vị trí: `src/TqkLibrary.WinDivert.Redirect/EscapedFlowBlocklist.cs:34`, `src/TqkLibrary.WinDivert.Redirect/ProcessRedirector.cs:143`
+- Vì sao: host tưởng đã reset mà flow vẫn lọt. Sửa: từ chối thêm (trả false) khi đầy, hoặc nâng capacity theo `TcpSnapshot.Count`.
+- Ngày ghi: 2026-11-30
