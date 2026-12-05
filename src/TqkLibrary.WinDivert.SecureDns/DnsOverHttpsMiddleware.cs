@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.Net;
+using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -273,6 +274,30 @@ public sealed class DnsOverHttpsMiddleware : IPacketMiddleware
         return true;
     }
 
+    // Largest DNS message one UDP datagram can carry: the IPv4 Total Length and the UDP/IPv6
+    // payload length fields are 16 bits, and the reply builder writes them as such.
+    private const int MaxUdpDnsIpv4 = 65535 - 20 - 8;
+    private const int MaxUdpDnsIpv6 = 65535 - 8;
+
+    /// <summary>
+    /// Null when the answer can be injected, otherwise why not. The ID is copied from the query
+    /// (a DoH resolver may send ID 0, RFC 8484 4.1) so the client always matches the reply.
+    /// </summary>
+    private static string? ValidateAnswer(byte[] query, ref byte[] response, bool isIpv6)
+    {
+        if (response.Length < 12) return "answer shorter than a DNS header";
+        if ((response[2] & 0x80) == 0) return "answer is not a DNS response";
+        if (response.Length > (isIpv6 ? MaxUdpDnsIpv6 : MaxUdpDnsIpv4)) return "answer too large for one UDP datagram";
+        if (query.Length >= 2 && (response[0] != query[0] || response[1] != query[1]))
+        {
+            // Copied, not patched in place: a resolver may hand the same array to several callers.
+            response = (byte[])response.Clone();
+            response[0] = query[0];
+            response[1] = query[1];
+        }
+        return null;
+    }
+
     private async Task ResolveAndInjectAsync(
         IDnsResolver resolver, byte[] query, ReplyTarget target, OriginalQuery? original,
         string? queryName, long startedAt, CancellationToken token)
@@ -300,6 +325,14 @@ public sealed class DnsOverHttpsMiddleware : IPacketMiddleware
             {
                 failure = ex.GetType().Name + ": " + ex.Message;
                 _logger.LogWarning(ex, "DoH resolve failed for {Client}:{ClientPort}", target.ClientIp, target.ClientPort);
+            }
+
+            if (response != null && response.Length > 0)
+            {
+                byte[] answer = response;
+                string? invalid = ValidateAnswer(query, ref answer, target.ClientIp.AddressFamily == AddressFamily.InterNetworkV6);
+                if (invalid != null) failure = invalid;
+                response = invalid == null ? answer : null;
             }
 
             bool servFailed = false;

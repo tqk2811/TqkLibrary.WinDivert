@@ -102,6 +102,49 @@ public class DnsOverHttpsMiddlewareTests
     }
 
     [Fact]
+    public async Task TheAnswerCarriesTheQueryId()
+    {
+        var injector = new RecordingInjector();
+        var middleware = Create(DnsInterceptScope.WholeMachine, new StubResolver(Answer));
+
+        Invoke(middleware, Query(ClientV4, ServerV4, "example.com", injector));
+
+        (byte[] packet, _) = await injector.NextAsync();
+        Assert.Equal(0x12, packet[28]);
+        Assert.Equal(0x34, packet[29]);
+        Assert.Equal(0xAB, Answer[0]);  // the resolver's array is not patched in place
+    }
+
+    [Fact]
+    public async Task AnAnswerWithoutTheResponseBitGetsASERVFAIL()
+    {
+        var injector = new RecordingInjector();
+        byte[] notAResponse = (byte[])Answer.Clone();
+        notAResponse[2] = 0x01;
+        var middleware = Create(DnsInterceptScope.WholeMachine, new StubResolver(notAResponse));
+
+        Invoke(middleware, Query(ClientV4, ServerV4, "example.com", injector));
+
+        (byte[] packet, _) = await injector.NextAsync();
+        Assert.Equal(2, packet[28 + 3] & 0x0F);
+    }
+
+    [Fact]
+    public async Task AnAnswerTooLargeForOneDatagramGetsASERVFAIL()
+    {
+        var injector = new RecordingInjector();
+        byte[] huge = new byte[65535 - 20 - 8 + 1];
+        Answer.CopyTo(huge, 0);
+        var middleware = Create(DnsInterceptScope.WholeMachine, new StubResolver(huge));
+
+        Invoke(middleware, Query(ClientV4, ServerV4, "example.com", injector));
+
+        (byte[] packet, _) = await injector.NextAsync();
+        Assert.True(packet.Length < 1000);
+        Assert.Equal(2, packet[28 + 3] & 0x0F);
+    }
+
+    [Fact]
     public async Task ACancelledResolveInjectsNothing()
     {
         var injector = new RecordingInjector();
@@ -314,7 +357,7 @@ public class DnsOverHttpsMiddlewareTests
         (byte[] packet, WinDivertAddress addr) = await injector.NextAsync();
         Assert.False(addr.Outbound);
         Assert.True(addr.IPv6);
-        Assert.Equal(0xAB, packet[40 + 8]);  // the stub's answer id, after the IPv6 + UDP headers
+        Assert.Equal(Answer.Length, packet.Length - 40 - 8);  // the stub's answer, after the IPv6 + UDP headers
         Assert.Equal(1, picked.Calls);
         Assert.Equal(0, other.Calls);
     }

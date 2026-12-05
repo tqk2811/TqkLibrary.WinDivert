@@ -198,12 +198,12 @@ Phần lớn mục chuyển từ backlog của app ProxyDivert ngày 2026-11-08.
 - Vì sao: rò tài nguyên và redirect nhầm traffic của process khác. Sửa: trong `CleanupLoop` định kỳ quét bảng kernel cho các pid đang theo dõi và gỡ flow/bind không còn (hoặc bind không còn đúng pid), và đặt queue sâu hơn cho handle SOCKET.
 - Ngày ghi: 2026-11-30
 
-### [Vừa] Câu trả lời DoH được tiêm vào máy mà không kiểm kích thước/ID: tràn trường length 16 bit, không cắt TC
+### [Vừa] Câu trả lời DoH: đọc body không giới hạn và không cắt TC theo kích thước client chịu được
 
-- Vấn đề: `DohResolver` đọc body không giới hạn (`ReadAsByteArrayAsync`), `DnsOverHttpsMiddleware` tiêm thẳng mà không kiểm ID khớp query, không kiểm độ dài. `DnsReplyPacketBuilder` ghi `total`/`udpLen` bằng ép `(byte)`: body > 65507 B (IPv4) hay > 65527 B (IPv6) cho ra gói có Total Length/UDP Length sai. Cũng không cắt và đặt bit TC khi câu trả lời vượt 512 B (query không EDNS) hoặc vượt kích thước EDNS client khai báo, trái RFC 1035/6891, client nhận datagram lớn hơn nó chịu được.
-- Vị trí: `src/TqkLibrary.WinDivert.SecureDns/DohResolver.cs:94`, `src/TqkLibrary.WinDivert.SecureDns/DnsOverHttpsMiddleware.cs:337`, `src/TqkLibrary.WinDivert.SecureDns/DnsReplyPacketBuilder.cs:44`
-- Vì sao: endpoint lỗi/độc hại hoặc câu trả lời lớn (TXT, DNSSEC) sinh gói hỏng hoặc tốn bộ nhớ. Sửa: giới hạn body (vd 65535 B), kiểm ID và QR, nếu vượt giới hạn UDP của client thì trả bản cắt với TC=1 để client hỏi lại qua TCP.
-- Ngày ghi: 2026-11-30
+- Vấn đề: `DohResolver` đọc body không giới hạn (`ReadAsByteArrayAsync`). Middleware chưa cắt và đặt bit TC khi câu trả lời vượt 512 B (query không EDNS) hoặc vượt kích thước EDNS client khai báo, trái RFC 1035/6891. (Đã sửa 2026-12-06: ID lấy theo query, từ chối câu trả lời thiếu bit QR, ngắn hơn header hoặc vượt giới hạn một datagram UDP thì trả SERVFAIL.)
+- Vị trí: `src/TqkLibrary.WinDivert.SecureDns/DohResolver.cs:94`, `src/TqkLibrary.WinDivert.SecureDns/DnsOverHttpsMiddleware.cs` (`ValidateAnswer`)
+- Vì sao: endpoint lỗi/độc hại tốn bộ nhớ; câu trả lời lớn (TXT, DNSSEC) gửi datagram lớn hơn client chịu được. Sửa: đọc body có giới hạn 65535 B; đọc EDNS OPT của query, vượt giới hạn thì trả bản cắt (giữ header + question) với TC=1 để client hỏi lại qua TCP.
+- Ngày ghi: 2026-11-30 (thu hẹp 2026-12-06)
 
 ### [Thấp] Pipeline ném exception thì pump `Pass` gói có thể đã bị ghi một phần, không tính lại checksum
 
