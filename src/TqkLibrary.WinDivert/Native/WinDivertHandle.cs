@@ -68,6 +68,10 @@ public sealed class WinDivertHandle : IWinDivertHandle
 
     public unsafe void CalcChecksums(byte[] buffer, int length, ref WinDivertAddress addr, WinDivertChecksumFlags flags = WinDivertChecksumFlags.All)
     {
+        // The native helper reads and writes checksum fields up to length: unchecked, a length
+        // past the array would corrupt the managed heap.
+        if (buffer is null) throw new ArgumentNullException(nameof(buffer));
+        if ((uint)length > buffer.Length) throw new ArgumentOutOfRangeException(nameof(length));
         fixed (byte* p = buffer)
         {
             WinDivertNative.HelperCalcChecksums((IntPtr)p, (uint)length, ref addr, flags);

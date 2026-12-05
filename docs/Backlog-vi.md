@@ -215,13 +215,6 @@ Phần lớn mục chuyển từ backlog của app ProxyDivert ngày 2026-11-08.
 - Vì sao: endpoint lỗi/độc hại hoặc câu trả lời lớn (TXT, DNSSEC) sinh gói hỏng hoặc tốn bộ nhớ. Sửa: giới hạn body (vd 65535 B), kiểm ID và QR, nếu vượt giới hạn UDP của client thì trả bản cắt với TC=1 để client hỏi lại qua TCP.
 - Ngày ghi: 2026-11-30
 
-### [Vừa] `PacketPump.Inject` (API `IPacketInjector` công khai) gọi `WinDivertHelperCalcChecksums` mà không kiểm `length <= buffer.Length`
-
-- Vấn đề: `Inject` gọi `CalcChecksums` trước `TrySend`; chỉ `TrySend` kiểm `length`, còn `WinDivertHandle.CalcChecksums` ghim mảng rồi đưa `length` thẳng xuống native. Middleware bên thứ ba truyền `length` lớn hơn mảng thì hàm native đọc và GHI (trường checksum) ra ngoài mảng managed, hỏng heap; `catch` trong `Inject` không cứu được.
-- Vị trí: `src/TqkLibrary.WinDivert/Pipeline/PacketPump.cs:312-319`, `src/TqkLibrary.WinDivert/Native/WinDivertHandle.cs:69`
-- Vì sao: P/Invoke không kiểm biên trên đường nhận input từ code bên ngoài. Sửa: kiểm `(uint)length > buffer.Length` ném `ArgumentOutOfRangeException` trong `CalcChecksums` (và đầu `Inject`).
-- Ngày ghi: 2026-11-30
-
 ### [Thấp] `CleanupLoop` có thể xoá flow TCP vừa được `SocketConnect` mở lại; mở lại không bắn `TcpConnectEstablished`
 
 - Vấn đề: cleanup đọc `ExpireTick` của state cũ rồi `TryRemove(kv.Key)` theo khoá; nếu giữa hai bước `SocketConnect` đã ghi đè `_tcpFlows[key] = new TcpFlowState(pid)` thì state live mới bị xoá. Ngoài ra khi key đang trong grace (đã bắn `TcpConnectClosed`, NAT đã `MarkClosed`) mà connect lại, `added == false` nên không bắn `TcpConnectEstablished`, phía đăng ký thấy flow đã đóng.
