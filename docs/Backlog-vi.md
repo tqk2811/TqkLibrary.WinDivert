@@ -43,13 +43,6 @@ Phần lớn mục chuyển từ backlog của app ProxyDivert ngày 2026-11-08.
 - **Vị trí:** `src/TqkLibrary.WinDivert.Redirect/ProcessRedirector.cs` (`OnPumpStopped`, `StartRelayReplyPump`).
 - **Ngày ghi:** 2026-10-08 (finding review đợt tách handle).
 
-### Mảnh IPv4 thứ hai trở đi bị NAT ghi đè "port"
-
-- **Vấn đề:** parser và NAT không kiểm fragment. Từ mảnh thứ hai trở đi của gói IPv4 bị phân mảnh không có header TCP/UDP, nên hai byte mà code coi là port thực ra là payload; `WritePort` vẫn ghi đè lên đó và làm hỏng gói. TCP hầu như không bị phân mảnh, nhưng UDP lớn (game, VPN) có thể gặp. Checksum cộng dồn đã từ chối fragment, còn đường `SetSource`/`SetDestination` thì chưa.
-- **Hướng làm:** parser đánh dấu fragment (flags/offset `& 0x3FFF`); NAT bỏ qua (thả nguyên hoặc cho đi Direct) mảnh không phải mảnh đầu, kèm test.
-- **Vị trí:** `src/TqkLibrary.WinDivert/Packet/Models/ParsedPacket.cs:161` (`WritePort`), `Packet/PacketParser.cs`, `TqkLibrary.WinDivert.Redirect/NatRedirectMiddleware.cs`.
-- **Ngày ghi:** 2026-10-09 (phát hiện khi phân tích checksum cộng dồn).
-
 ### Đường full của pump còn cấp phát 230–600 B mỗi gói
 
 - **Vấn đề:** đường bypass đã không cấp phát (IpAddressKey), nhưng gói đi đường full vẫn tạo `PacketContext` (`PacketPump.cs:184`), `ParsedPacket`, một `byte[]` + `IPAddress` mỗi lần đọc `Source`/`Destination` (`ParsedPacket.cs:26`, header Ipv4/Ipv6), `GetAddressBytes()` trong `WriteIp`, và `NatEntry`/`Slot` mới mỗi gói trong `NatTable.Upsert`. Log đo ngày 2026-10-09: pump `*-reply` khoảng 230–600 B/gói.
@@ -88,7 +81,6 @@ Phần lớn mục chuyển từ backlog của app ProxyDivert ngày 2026-11-08.
 ### B14. Nhóm mức Thấp (WinDivert)
 
 - **Vấn đề:** các lỗi nhỏ trong submodule, mỗi gạch một việc:
-  - Parser không xét fragment: [PacketParser.cs:20-24](../src/TqkLibrary.WinDivert/Packet/PacketParser.cs#L20-L24). Đã kiểm `ihl + 20/8 <= length` cho TCP/UDP (IPv4 và IPv6), còn thiếu bỏ qua fragment-offset != 0. Gắn với mục "Mảnh IPv4 thứ hai trở đi" ở trên.
   - IPv6 extension header không được duyệt, gói TCP đứng sau Hop-by-Hop bị cho qua không redirect: [PacketParser.cs:28-33](../src/TqkLibrary.WinDivert/Packet/PacketParser.cs#L28-L33). Duyệt chuỗi extension chuẩn hoặc Drop rõ ràng.
   - Bind UDP trên ANY che phủ mọi tiến trình cùng cổng: [SocketTracker.cs:192-194](../src/TqkLibrary.WinDivert/Flow/SocketTracker.cs#L192-L194).
   - `RelayToAsync` không truyền half-close: [RedirectedTcpConnection.cs:84](../src/TqkLibrary.WinDivert.Redirect/Models/RedirectedTcpConnection.cs#L84). `Shutdown(Send)` phía còn lại rồi đợi chiều kia.

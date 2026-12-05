@@ -21,6 +21,10 @@ public sealed class PacketParser : IPacketParser
             if (ihl < 20 || ihl > length) return null;
             byte protoByte = buffer[9];
             var proto = (IpProtocol)protoByte;
+            // A fragment other than the first carries no transport header: what sits where the
+            // ports would be is payload, and rewriting it as ports corrupts the datagram.
+            bool laterFragment = ((buffer[6] & 0x1F) | buffer[7]) != 0;
+            if (laterFragment && (proto == IpProtocol.Tcp || proto == IpProtocol.Udp)) return null;
             if (!HasTransportHeader(proto, ihl, length)) return null;
             return new ParsedPacket(buffer, length, isIpv6: false, protocol: proto, ipOffset: 0, ipHeaderLength: ihl);
         }

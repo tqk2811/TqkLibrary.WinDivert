@@ -49,6 +49,24 @@ public class PacketParserBoundsTests
     public void AnIpv6TransportHeaderThatJustFitsIsParsed(byte protocol, int length)
         => Assert.NotNull(PacketParser.Default.TryParse(Ipv6(protocol, length), length));
 
+    [Theory]
+    [InlineData(6)]
+    [InlineData(17)]
+    public void ALaterIpv4FragmentIsRefused(byte protocol)
+    {
+        var b = Ipv4(protocol, 60);
+        b[7] = 0xB9; // fragment offset 185 (1480 bytes in)
+        Assert.Null(PacketParser.Default.TryParse(b, b.Length));
+    }
+
+    [Fact]
+    public void TheFirstIpv4FragmentIsStillParsed()
+    {
+        var b = Ipv4(17, 60);
+        b[6] = 0x20; // more-fragments set, offset 0
+        Assert.NotNull(PacketParser.Default.TryParse(b, b.Length));
+    }
+
     [Fact]
     public void AProtocolWithoutAHeaderReadIsNotHeldToOne()
         => Assert.NotNull(PacketParser.Default.TryParse(Ipv4(1, 20), 20));
