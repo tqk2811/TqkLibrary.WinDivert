@@ -35,6 +35,7 @@ public sealed class UdpRelayServer : IUdpRelayServer
         _nat = nat ?? throw new ArgumentNullException(nameof(nat));
         _handler = handler;
         _listener = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        DisableConnReset(_listener);
         Port = ((IPEndPoint)_listener.Client.LocalEndPoint!).Port;
         if (enableIpv6 && Socket.OSSupportsIPv6)
         {
@@ -43,6 +44,7 @@ public sealed class UdpRelayServer : IUdpRelayServer
             {
                 _listenerV6 = new UdpClient(new IPEndPoint(IPAddress.IPv6Loopback, 0));
                 PortV6 = ((IPEndPoint)_listenerV6.Client.LocalEndPoint!).Port;
+                DisableConnReset(_listenerV6);
             }
             catch (SocketException)
             {
@@ -50,6 +52,18 @@ public sealed class UdpRelayServer : IUdpRelayServer
                 PortV6 = 0;
             }
         }
+    }
+
+    // SIO_UDP_CONNRESET. By default Windows turns the ICMP "port unreachable" answering an earlier
+    // send (e.g. a reply injected to a process port that has since closed) into a WSAECONNRESET on
+    // the next receive, which would end the receive loop and with it all UDP redirection.
+    private const int SioUdpConnReset = -1744830452;
+
+    private static void DisableConnReset(UdpClient client)
+    {
+        try { client.Client.IOControl(SioUdpConnReset, new byte[] { 0 }, null); }
+        catch (SocketException) { /* the receive loop also tolerates ConnectionReset */ }
+        catch (PlatformNotSupportedException) { }
     }
 
     public void Start()
@@ -69,6 +83,10 @@ public sealed class UdpRelayServer : IUdpRelayServer
                 result = await listener.ReceiveAsync().ConfigureAwait(false);
             }
             catch (ObjectDisposedException) { return; }
+            catch (SocketException ex) when (ex.SocketErrorCode == SocketError.ConnectionReset && !ct.IsCancellationRequested)
+            {
+                continue;
+            }
             catch (SocketException) { return; }
 
             ushort srcPort = (ushort)result.RemoteEndPoint.Port;
@@ -83,7 +101,17 @@ public sealed class UdpRelayServer : IUdpRelayServer
                     new IPEndPoint(entry.OriginalSourceAddress, entry.OriginalSourcePort),
                     entry.OriginalDestination,
                     payload);
-                byte[]? maybe = _handler(dg, ct);
+                byte[]? maybe;
+                try
+                {
+                    maybe = _handler(dg, ct);
+                }
+                catch
+                {
+                    // A faulting handler costs that one datagram, never the whole relay: an
+                    // exception escaping here would end the loop and stop all UDP redirection.
+                    continue;
+                }
                 if (maybe == null) continue;
                 payload = maybe;
             }
