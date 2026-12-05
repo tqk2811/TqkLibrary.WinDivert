@@ -648,7 +648,9 @@ public sealed class SocketTracker : ISocketTracker
                 // (int)(now - expireTick) handles TickCount wrap correctly via two's-complement.
                 if ((int)(now - (int)expireTick) >= 0)
                 {
-                    if (_tcpFlows.TryRemove(kv.Key, out _)) reaped++;
+                    // Remove only the instance read above: a SocketConnect that reopened this
+                    // 4-tuple in between stored a new live state that must survive.
+                    if (((ICollection<KeyValuePair<FlowKey, TcpFlowState>>)_tcpFlows).Remove(kv)) reaped++;
                 }
             }
             if (reaped > 0)
@@ -699,8 +701,11 @@ public sealed class SocketTracker : ISocketTracker
                     var key = new FlowKey(proto, local, lp, remote, rp);
                     // (Re-)mark as live: clear any pending expiry from a previous close.
                     var state = new TcpFlowState(pid);
-                    bool added = _tcpFlows.TryAdd(key, state);
-                    if (!added) _tcpFlows[key] = state;
+                    TcpFlowState? previous = null;
+                    _tcpFlows.AddOrUpdate(key, _ => { previous = null; return state; }, (_, old) => { previous = old; return state; });
+                    // A state still in its close grace already reported TcpConnectClosed, so
+                    // reopening it is a new connection as far as subscribers are concerned.
+                    bool added = previous == null || previous.ExpireTick != 0;
                     if (trace) _logger.LogTrace("  tcp flow added={Added} count={Count} key={Key}", added, _tcpFlows.Count, key);
                     if (added) TcpConnectEstablished?.Invoke(key);
                 }

@@ -215,13 +215,6 @@ Phần lớn mục chuyển từ backlog của app ProxyDivert ngày 2026-11-08.
 - Vì sao: endpoint lỗi/độc hại hoặc câu trả lời lớn (TXT, DNSSEC) sinh gói hỏng hoặc tốn bộ nhớ. Sửa: giới hạn body (vd 65535 B), kiểm ID và QR, nếu vượt giới hạn UDP của client thì trả bản cắt với TC=1 để client hỏi lại qua TCP.
 - Ngày ghi: 2026-11-30
 
-### [Thấp] `CleanupLoop` có thể xoá flow TCP vừa được `SocketConnect` mở lại; mở lại không bắn `TcpConnectEstablished`
-
-- Vấn đề: cleanup đọc `ExpireTick` của state cũ rồi `TryRemove(kv.Key)` theo khoá; nếu giữa hai bước `SocketConnect` đã ghi đè `_tcpFlows[key] = new TcpFlowState(pid)` thì state live mới bị xoá. Ngoài ra khi key đang trong grace (đã bắn `TcpConnectClosed`, NAT đã `MarkClosed`) mà connect lại, `added == false` nên không bắn `TcpConnectEstablished`, phía đăng ký thấy flow đã đóng.
-- Vị trí: `src/TqkLibrary.WinDivert/Flow/SocketTracker.cs:593-601`, `src/TqkLibrary.WinDivert/Flow/SocketTracker.cs:649-654`
-- Vì sao: hiếm (cần trùng 4-tuple trong 30 s). Sửa: `TryRemove(KeyValuePair(key, state))` đúng instance đã đọc; bắn Established khi thay thế một state đang closing.
-- Ngày ghi: 2026-11-30
-
 ### [Thấp] Pipeline ném exception thì pump `Pass` gói có thể đã bị ghi một phần, không tính lại checksum
 
 - Vấn đề: khi `_pipeline(ctx)` ném, pump đặt `Disposition = Pass` rồi gửi buffer hiện tại. Nếu stage đã `SetSource`/`SetDestination` hoặc ghi incremental trước khi ném thì gói đi ra với địa chỉ nửa cũ nửa mới và checksum sai (đường Pass không gọi `CalcChecksums`).
