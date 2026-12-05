@@ -718,9 +718,13 @@ public sealed class SocketTracker : ISocketTracker
                     // Don't remove immediately — kernel still retransmits trailing FIN/ACK packets
                     // for several seconds. Mark with an expiry tick; the cleanup task purges later.
                     long expireAt = Environment.TickCount + TcpCloseGraceMs;
+                    // 0 means live; a tick that wraps onto exactly 0 must not make the flow immortal.
+                    if (expireAt == 0) expireAt = 1;
                     bool wasLive = _tcpFlows.TryGetValue(key, out TcpFlowState? current) && current.ExpireTick == 0;
-                    if (current != null) current.ExpireTick = expireAt;
-                    else _tcpFlows[key] = new TcpFlowState(pid, expireAt);
+                    // A repeated close keeps the first expiry; extending it each time could hold
+                    // the flow forever.
+                    if (wasLive) current!.ExpireTick = expireAt;
+                    else if (current == null) _tcpFlows[key] = new TcpFlowState(pid, expireAt);
                     if (trace) _logger.LogTrace("  tcp flow marked closed, wasLive={WasLive} graceMs={GraceMs} count={Count} key={Key}", wasLive, TcpCloseGraceMs, _tcpFlows.Count, key);
                     if (wasLive) TcpConnectClosed?.Invoke(key);
                 }
