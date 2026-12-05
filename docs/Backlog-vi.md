@@ -218,3 +218,10 @@ Phần lớn mục chuyển từ backlog của app ProxyDivert ngày 2026-11-08.
 - Vị trí: `src/TqkLibrary.WinDivert.Redirect/EscapedFlowBlocklist.cs:34`, `src/TqkLibrary.WinDivert.Redirect/ProcessRedirector.cs:143`
 - Vì sao: host tưởng đã reset mà flow vẫn lọt. Sửa: từ chối thêm (trả false) khi đầy, hoặc nâng capacity theo `TcpSnapshot.Count`.
 - Ngày ghi: 2026-11-30
+
+### [Thấp] `DnsCacheLookup.Refresh`: `ReadToEnd` chặn trước khi tới timeout 10 s
+
+- Vấn đề: `p.StandardOutput.ReadToEnd()` chạy trước `WaitForExit(10_000)`, nên `ipconfig /displaydns` treo (không đóng stdout) thì `ReadToEnd` chặn mãi, timeout và `Kill` phía sau không bao giờ chạy; vòng làm mới DNS cache chết im lặng.
+- Vị trí: `src/TqkLibrary.WinDivert/Flow/DnsCacheLookup.cs:85-95`
+- Vì sao: comment nói có timeout 10 s nhưng code không đảm bảo. Sửa: `ReadToEndAsync` kèm `WaitAsync`/timeout, hết hạn thì `Kill` rồi bỏ lượt.
+- Ngày ghi: 2026-12-06
