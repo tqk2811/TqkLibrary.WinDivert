@@ -194,13 +194,6 @@ Phần lớn mục chuyển từ backlog của app ProxyDivert ngày 2026-11-08.
 - **Cách sửa:** dời 7 file vào `src/TqkLibrary.WinDivert.Tests` (+ `.Redirect.Tests`), `RawTcpPackets.cs` thành helper chung; `IKernelConnectionTable` + `IClock` inject qua `ISocketTrackerFactory`. Test được ngay không cần driver: `PacketPump` (fake handle), relay servers (loopback thật + `NatTable` seed), `DnsOverHttpsMiddleware` (fake resolver + recording injector), `ProcessRedirector` (5 factory fake).
 - **Ngày ghi:** 2026-09-08.
 
-### [Thấp] `TcpRelayServer` thêm kết nối vào `_accepted` sau `Task.Run`, hở khe với `Dispose`
-
-- Vấn đề: client được accept rồi mới `Task.Run(HandleAsync)`, trong đó mới `_accepted[client] = 0`. `Dispose` duyệt `_accepted` trong khe này thì bỏ sót client; client đó chỉ đóng khi handler tự thấy token, có thể sau khi NAT stage đã dừng (đúng điều comment của `Dispose` muốn tránh).
-- Vị trí: `src/TqkLibrary.WinDivert.Redirect/TcpRelayServer.cs:112`, `:125`
-- Vì sao: hiếm, chỉ lúc tắt. Sửa: thêm vào `_accepted` ngay trong `AcceptLoop` trước `Task.Run`, và sau khi thêm kiểm `ct.IsCancellationRequested` thì đóng luôn.
-- Ngày ghi: 2026-11-30
-
 ### [Vừa] Kết nối inbound (process mục tiêu `accept`) bị NAT coi là escaped flow: bị drop/reset khi bật `BlockEscapedFlows`
 
 - Vấn đề: reconcile/pre-populate đọc bảng TCP kernel lấy mọi dòng không phải LISTEN, nên kết nối do process mục tiêu `accept` (server P2P, game host, debug port) cũng vào `_tcpFlows`. Gói egress của chúng (SYN-ACK, data) không phải SYN mở đầu và không có NAT entry nên đi vào `HandleEscapedFlow`: mặc định thì cảnh báo "lộ IP thật" cho từng kết nối (sai, kết nối inbound vốn không proxy được), bật `BlockEscapedFlows` thì mọi kết nối inbound của process chết; `ResetEscapedFlows` cũng đánh dấu RST chúng.

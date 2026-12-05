@@ -112,6 +112,15 @@ public sealed class TcpRelayServer : ITcpRelayServer
             catch (ObjectDisposedException) { _logger.LogDebug("accept loop[{Family}] stopped", tag); return; }
             catch (SocketException ex) { _logger.LogDebug("accept loop[{Family}] ended: {Error}", tag, ex.SocketErrorCode); return; }
 
+            // Registered here, not inside the task: Dispose cancels first and then closes what is in
+            // _accepted, so a client added after that sweep is caught by the cancellation check.
+            _accepted[client] = 0;
+            if (ct.IsCancellationRequested)
+            {
+                _accepted.TryRemove(client, out _);
+                try { client.Close(); } catch { }
+                return;
+            }
             _ = Task.Run(() => HandleAsync(client, isIpv6, ct));
         }
     }
@@ -125,7 +134,6 @@ public sealed class TcpRelayServer : ITcpRelayServer
     // until a finalizer happened to collect it.
     private async Task HandleAsync(TcpClient client, bool isIpv6, CancellationToken ct)
     {
-        _accepted[client] = 0;
         try
         {
             await HandleCoreAsync(client, isIpv6, ct).ConfigureAwait(false);
