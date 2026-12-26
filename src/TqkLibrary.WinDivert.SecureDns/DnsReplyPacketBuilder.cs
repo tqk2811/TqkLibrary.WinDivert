@@ -1,6 +1,8 @@
 using System;
 using System.Net;
 using System.Net.Sockets;
+using TqkLibrary.WinDivert.Packet;
+using TqkLibrary.WinDivert.Packet.Enums;
 
 namespace TqkLibrary.WinDivert.SecureDns;
 
@@ -16,11 +18,7 @@ namespace TqkLibrary.WinDivert.SecureDns;
 public sealed class DnsReplyPacketBuilder
 {
     private const ushort DnsPort = 53;
-    private const int Ipv4HeaderLength = 20;
-    private const int Ipv6HeaderLength = 40;
     private const int UdpHeaderLength = 8;
-    private const byte UdpProtocol = 17;
-    private const byte HopLimit = 64;
 
     /// <summary>
     /// Returns the reply datagram. <paramref name="serverIp"/> and <paramref name="clientIp"/>
@@ -41,43 +39,25 @@ public sealed class DnsReplyPacketBuilder
 
     private static byte[] BuildIpv4(IPAddress serverIp, IPAddress clientIp, ushort clientPort, byte[] responseWire)
     {
-        int total = Ipv4HeaderLength + UdpHeaderLength + responseWire.Length;
-        byte[] buf = new byte[total];
-
-        buf[0] = 0x45;                 // version 4, IHL 5 (no options)
-        buf[1] = 0x00;                 // DSCP/ECN
-        buf[2] = (byte)(total >> 8);   // Total Length
-        buf[3] = (byte)total;
-        // [4..7] identification + flags/fragment = 0
-        buf[8] = HopLimit;             // TTL
-        buf[9] = UdpProtocol;
-        // [10..11] header checksum = 0 (the injector fills it)
-        WriteAddress(buf, 12, serverIp, 4);  // source = DNS server
-        WriteAddress(buf, 16, clientIp, 4);  // destination = client
+        byte[] buf = new byte[IpHeaderWriter.Ipv4HeaderLength + UdpHeaderLength + responseWire.Length];
+        IpHeaderWriter.Write(buf, source: serverIp, destination: clientIp, IpProtocol.Udp);
 
         // UDP checksum = 0 here, which IPv4 allows; the injector fills it anyway.
-        WriteUdp(buf, Ipv4HeaderLength, clientPort, responseWire);
+        WriteUdp(buf, IpHeaderWriter.Ipv4HeaderLength, clientPort, responseWire);
         return buf;
     }
 
     private static byte[] BuildIpv6(IPAddress serverIp, IPAddress clientIp, ushort clientPort, byte[] responseWire)
     {
         int udpLen = UdpHeaderLength + responseWire.Length;
-        byte[] buf = new byte[Ipv6HeaderLength + udpLen];
+        byte[] buf = new byte[IpHeaderWriter.Ipv6HeaderLength + udpLen];
+        IpHeaderWriter.Write(buf, source: serverIp, destination: clientIp, IpProtocol.Udp);
 
-        buf[0] = 0x60;                 // version 6, traffic class + flow label = 0
-        buf[4] = (byte)(udpLen >> 8);  // Payload Length (everything after the fixed header)
-        buf[5] = (byte)udpLen;
-        buf[6] = UdpProtocol;          // Next Header
-        buf[7] = HopLimit;
-        WriteAddress(buf, 8, serverIp, 16);   // source = DNS server
-        WriteAddress(buf, 24, clientIp, 16);  // destination = client
+        WriteUdp(buf, IpHeaderWriter.Ipv6HeaderLength, clientPort, responseWire);
 
-        WriteUdp(buf, Ipv6HeaderLength, clientPort, responseWire);
-
-        ushort checksum = Ipv6UdpChecksum(buf, Ipv6HeaderLength, udpLen);
-        buf[Ipv6HeaderLength + 6] = (byte)(checksum >> 8);
-        buf[Ipv6HeaderLength + 7] = (byte)checksum;
+        ushort checksum = Ipv6UdpChecksum(buf, IpHeaderWriter.Ipv6HeaderLength, udpLen);
+        buf[IpHeaderWriter.Ipv6HeaderLength + 6] = (byte)(checksum >> 8);
+        buf[IpHeaderWriter.Ipv6HeaderLength + 7] = (byte)checksum;
         return buf;
     }
 
@@ -94,13 +74,6 @@ public sealed class DnsReplyPacketBuilder
         Buffer.BlockCopy(responseWire, 0, buf, udp + UdpHeaderLength, responseWire.Length);
     }
 
-    private static void WriteAddress(byte[] buf, int at, IPAddress ip, int size)
-    {
-        byte[] b = ip.GetAddressBytes();
-        if (b.Length != size) throw new ArgumentException($"{size * 8}-bit address required", nameof(ip));
-        Buffer.BlockCopy(b, 0, buf, at, size);
-    }
-
     // One's-complement sum over the IPv6 pseudo-header (source, destination, upper-layer length,
     // next header) and the UDP header + payload, with the checksum field taken as zero. A result
     // of zero is sent as 0xFFFF: zero means "no checksum", which IPv6 forbids.
@@ -109,7 +82,7 @@ public sealed class DnsReplyPacketBuilder
         ulong sum = 0;
         sum += SumWords(packet, 8, 32);           // source + destination addresses
         sum += (uint)udpLen;                      // upper-layer packet length
-        sum += UdpProtocol;                       // next header
+        sum += (byte)IpProtocol.Udp;              // next header
         sum += SumWords(packet, udpOffset, udpLen);
 
         while ((sum >> 16) != 0) sum = (sum & 0xFFFF) + (sum >> 16);
