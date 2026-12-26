@@ -4,7 +4,7 @@ namespace TqkLibrary.WinDivert.Redirect;
 
 /// <summary>
 /// Asked for every datagram of a tracked UDP flow, on the packet path: should it be refused? True
-/// drops it and hands the sender an ICMP "port unreachable", so the application learns at once
+/// drops it and answers the sender (QUIC Version Negotiation, or ICMP "port unreachable"), so the application learns at once
 /// that this port does not answer instead of retrying into silence (a browser falls back from
 /// QUIC to TCP this way).
 /// </summary>

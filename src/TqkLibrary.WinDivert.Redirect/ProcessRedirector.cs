@@ -41,6 +41,8 @@ public sealed class ProcessRedirector : IProcessRedirector
     // Flows the host asked to reset — see ResetEscapedFlows. Shared by both NAT stages (one per
     // address family) and emptied flow by flow as the tracker reports closes.
     private readonly EscapedFlowBlocklist _escapedFlows = new EscapedFlowBlocklist();
+    // Shared by every pipeline and its fast path; null when no port asks for it.
+    private readonly UntrackedUdpGate? _udpGate;
 
     private ISocketTracker? _tracker;
     private ITcpRelayServer? _tcpRelay;
@@ -107,6 +109,10 @@ public sealed class ProcessRedirector : IProcessRedirector
         // pids in as a process watcher discovers them.
         if (options.Protocols == RedirectProtocol.None)
             throw new ArgumentException("At least one protocol is required", nameof(options));
+        // A held datagram is injected past the stages behind the NAT, so none may be waiting for it.
+        if (options.HoldUntrackedUdpPorts is { Count: > 0 } heldPorts
+            && !options.BlockUnhandledTargetUdp && options.ConfigureNetworkPipeline == null)
+            _udpGate = new UntrackedUdpGate(heldPorts);
     }
 
     public Task InjectUdpReplyToProcessAsync(ushort processClientPort, byte[] payload, bool isIpv6 = false)
@@ -517,14 +523,15 @@ public sealed class ProcessRedirector : IProcessRedirector
             _options.BlockEscapedFlows,
             _options.ShouldRedirectUdp,
             _escapedFlows,
-            _options.ShouldRejectUdp);
+            _options.ShouldRejectUdp,
+            _udpGate);
 
     // The pump's fast path for packets no stage of a redirect pipeline would touch. Only for the
     // built-in stages: what a caller's own stage wants is unknowable, so with one configured every
     // packet takes the full pipeline. See UntrackedEgressBypass.
     private IPacketBypass? CreateBypass(ISocketTracker tracker, RelayPorts natPorts)
         => _options.ConfigureNetworkPipeline == null
-            ? new UntrackedEgressBypass(tracker, natPorts, _options.Protocols)
+            ? new UntrackedEgressBypass(tracker, natPorts, _options.Protocols, _udpGate)
             : null;
 
     // The caller's own middlewares, then the UDP block last — so everything already handled (DNS,

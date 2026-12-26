@@ -18,6 +18,13 @@ Phần lớn mục chuyển từ backlog của app ProxyDivert ngày 2026-11-08.
 - **Vị trí:** `src/TqkLibrary.WinDivert.Redirect/NatRedirectMiddleware.cs` (`HoldSynForReconcile`), `Flow/CoalescedSweep.cs`.
 - **Ngày ghi:** 2026-10-08.
 
+### [Vừa] Datagram UDP đầu tiên của socket mới vẫn lọt ở cổng không được canh
+
+- **Vấn đề:** datagram đầu tới tầng NETWORK trước sự kiện SOCKET, nên ra ngoài bằng IP thật. `UntrackedUdpGate` chỉ giữ ở các cổng trong `HoldUntrackedUdpPorts` (app đặt 443); cổng khác, kể cả 53, vẫn lọt. Tiến trình chưa được gắn lúc quét bảng kernel cũng lọt ở mọi cổng.
+- **Hướng làm:** thêm cổng 53 sau khi đo độ trễ DNS của app khác; giữ mọi cổng thì đo thêm game và cuộc gọi.
+- **Vị trí:** `src/TqkLibrary.WinDivert.Redirect/UntrackedUdpGate.cs`, `NatRedirectMiddleware.cs` (`HoldUdpForReconcile`).
+- **Ngày ghi:** 2026-12-26.
+
 ### Test filter chưa kiểm được cú pháp với driver
 
 - **Vấn đề:** `RedirectFilterTests` chỉ so chuỗi, không chứng minh WinDivert chấp nhận filter.

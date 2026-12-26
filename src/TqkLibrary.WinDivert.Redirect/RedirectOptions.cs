@@ -53,11 +53,22 @@ public sealed class RedirectOptions
 
     /// <summary>
     /// Consulted for every datagram of a tracked UDP flow, before
-    /// <see cref="ShouldRedirectUdp"/>. Returning true drops it and injects an ICMP "port
-    /// unreachable" back to the process. Null (the default) refuses nothing. Only seen while
+    /// <see cref="ShouldRedirectUdp"/>. Returning true drops it and answers the
+    /// process: a QUIC handshake with Version Negotiation, anything else with ICMP "port
+    /// unreachable". Null (the default) refuses nothing. Only seen while
     /// <see cref="Protocols"/> includes UDP.
     /// </summary>
     public UdpRejectPredicate? ShouldRejectUdp { get; set; }
+
+    /// <summary>
+    /// UDP destination ports on which a new flow's first datagrams wait until their owner is
+    /// known. Without it the first datagram of a tracked process often passes before its socket is
+    /// seen, whatever <see cref="ShouldRejectUdp"/> and <see cref="ShouldRedirectUdp"/> would say.
+    /// Every application pays for it, with one read of the kernel tables per new flow. Null or
+    /// empty (the default) holds nothing. Ignored together with <see cref="BlockUnhandledTargetUdp"/>
+    /// or <see cref="ConfigureNetworkPipeline"/>, whose stages would not see the held datagrams.
+    /// </summary>
+    public IReadOnlyCollection<ushort>? HoldUntrackedUdpPorts { get; set; }
 
     /// <summary>
     /// Consulted for DNS answers on their way to a process. Returning true makes the Encrypted

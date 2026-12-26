@@ -16,7 +16,8 @@ namespace TqkLibrary.WinDivert.Redirect;
 ///   * DnsEchStripMiddleware rewrites inbound UDP from source port 53 only;
 ///   * DnsOverHttpsMiddleware claims outbound UDP to port 53 only;
 ///   * NatRedirectMiddleware rewrites tracked egress and relay replies on loopback, holds untracked
-///     SYNs, and passes any other untracked egress after asking for a background reconcile —
+///     SYNs and the first datagrams to a guarded UDP port, and passes any other untracked egress
+///     after asking for a background reconcile —
 ///     which this class asks for too, so a flow the sweep finds is still captured from its next
 ///     packet;
 ///   * BlockTargetUdpMiddleware drops tracked UDP only.
@@ -38,11 +39,14 @@ public sealed class UntrackedEgressBypass : IPacketBypass
     private readonly ISocketTracker _tracker;
     private readonly RelayPorts _relayPorts;
     private readonly RedirectProtocol _protocols;
+    private readonly UntrackedUdpGate? _udpGate;
 
     /// <param name="relayPorts">The same relay ports the pipeline's NAT stage was given.</param>
     /// <param name="protocols">The same protocol set the pipeline's NAT stage was given.</param>
-    public UntrackedEgressBypass(ISocketTracker tracker, RelayPorts relayPorts, RedirectProtocol protocols)
+    /// <param name="udpGate">The gate the pipeline's NAT stage was given, if any.</param>
+    public UntrackedEgressBypass(ISocketTracker tracker, RelayPorts relayPorts, RedirectProtocol protocols, UntrackedUdpGate? udpGate = null)
     {
+        _udpGate = udpGate;
         _tracker = tracker ?? throw new ArgumentNullException(nameof(tracker));
         _relayPorts = relayPorts;
         _protocols = protocols;
@@ -132,6 +136,10 @@ public sealed class UntrackedEgressBypass : IPacketBypass
         {
             _tracker.RequestReconcileFromKernel();
             if (IsTracked(isTcp, in src, srcPort, in dst, dstPort)) return false;
+            // NAT holds the first datagrams of such a flow until it knows whose they are.
+            if (!isTcp && _udpGate != null && _udpGate.Guards(dstPort)
+                && !_udpGate.IsReleased(new FlowKey(ProtocolUdp, in src, srcPort, in dst, dstPort)))
+                return false;
         }
         return true;
     }
