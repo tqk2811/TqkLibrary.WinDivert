@@ -63,6 +63,9 @@ public sealed class DnsOverHttpsMiddleware : IPacketMiddleware
     // the only source of IP to domain knowledge. Feeding them back keeps domain routing working.
     private readonly IReverseDnsTable? _reverseDns;
 
+    // Injected answers are never captured again, so DnsEchStripMiddleware cannot see them.
+    private readonly EchStripPredicate? _stripEch;
+
     public DnsOverHttpsMiddleware(
         IDnsResolver resolver,
         ISocketTracker tracker,
@@ -71,8 +74,9 @@ public sealed class DnsOverHttpsMiddleware : IPacketMiddleware
         IReverseDnsTable? reverseDns = null,
         int maxConcurrentQueries = 32,
         DnsInterceptScope scope = DnsInterceptScope.TrackedProcesses,
-        int maxPendingQueries = 256)
-        : this(tracker, parser, logger, reverseDns, maxConcurrentQueries, maxPendingQueries)
+        int maxPendingQueries = 256,
+        EchStripPredicate? stripEch = null)
+        : this(tracker, parser, logger, reverseDns, maxConcurrentQueries, maxPendingQueries, stripEch)
     {
         _resolver = resolver ?? throw new ArgumentNullException(nameof(resolver));
         _scope = scope;
@@ -91,8 +95,9 @@ public sealed class DnsOverHttpsMiddleware : IPacketMiddleware
         ILogger<DnsOverHttpsMiddleware> logger,
         IReverseDnsTable? reverseDns = null,
         int maxConcurrentQueries = 32,
-        int maxPendingQueries = 256)
-        : this(tracker, parser, logger, reverseDns, maxConcurrentQueries, maxPendingQueries)
+        int maxPendingQueries = 256,
+        EchStripPredicate? stripEch = null)
+        : this(tracker, parser, logger, reverseDns, maxConcurrentQueries, maxPendingQueries, stripEch)
     {
         _decider = decider ?? throw new ArgumentNullException(nameof(decider));
         _scope = DnsInterceptScope.WholeMachine;
@@ -104,8 +109,10 @@ public sealed class DnsOverHttpsMiddleware : IPacketMiddleware
         ILogger<DnsOverHttpsMiddleware> logger,
         IReverseDnsTable? reverseDns,
         int maxConcurrentQueries,
-        int maxPendingQueries)
+        int maxPendingQueries,
+        EchStripPredicate? stripEch)
     {
+        _stripEch = stripEch;
         _tracker = tracker ?? throw new ArgumentNullException(nameof(tracker));
         _parser = parser ?? throw new ArgumentNullException(nameof(parser));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
@@ -334,6 +341,7 @@ public sealed class DnsOverHttpsMiddleware : IPacketMiddleware
                 if (records.Count > 0) _reverseDns.AddRange(records);
             }
 
+            response = StripEch(response, target);
             InjectReply(response, target);
             if (!servFailed && _logger.IsEnabled(LogLevel.Debug))
                 _logger.LogDebug("{Client}:{ClientPort} {Query} answered in {Ms} ms ({Bytes} B)",
@@ -368,9 +376,32 @@ public sealed class DnsOverHttpsMiddleware : IPacketMiddleware
         return query;
     }
 
-    private static ReplyTarget CaptureReplyTarget(PacketContext ctx, ParsedPacket p)
-        => new ReplyTarget(p.Source, p.SourcePort, p.Destination, p.IsIpv6,
-            ctx.Address.Network.IfIdx, ctx.Address.Network.SubIfIdx, ctx.Injector);
+    // Pump thread: the asker's socket is looked up while it is certainly still open.
+    private ReplyTarget CaptureReplyTarget(PacketContext ctx, ParsedPacket p)
+    {
+        uint? pid = _stripEch != null && _tracker.TryGetUdpProcessId(p.Source, p.SourcePort, out uint found)
+            ? found : null;
+        return new ReplyTarget(p.Source, p.SourcePort, p.Destination, p.IsIpv6,
+            ctx.Address.Network.IfIdx, ctx.Address.Network.SubIfIdx, ctx.Injector, pid);
+    }
+
+    // A copy is rewritten: a resolver may cache the array it handed out and serve it to a process
+    // that keeps ECH.
+    private byte[] StripEch(byte[] response, ReplyTarget target)
+    {
+        if (_stripEch == null) return response;
+        try
+        {
+            if (!_stripEch(target.ProcessId)) return response;
+            byte[] copy = (byte[])response.Clone();
+            return EchConfigNeutralizer.Neutralize(copy, 0, copy.Length) > 0 ? copy : response;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "ECH strip failed for {Client}:{ClientPort}", target.ClientIp, target.ClientPort);
+            return response;
+        }
+    }
 
     // True for a query asking the DoH endpoint's own name, which must reach the OS resolver's real
     // server: answering it over DoH would need that very answer first.
@@ -402,7 +433,7 @@ public sealed class DnsOverHttpsMiddleware : IPacketMiddleware
     // Who the answer goes back to, copied out of the pump's packet.
     private sealed record ReplyTarget(
         IPAddress ClientIp, ushort ClientPort, IPAddress ServerIp, bool Ipv6,
-        uint IfIdx, uint SubIfIdx, IPacketInjector Injector);
+        uint IfIdx, uint SubIfIdx, IPacketInjector Injector, uint? ProcessId);
 
     // The untouched query packet and the address it was captured with.
     private sealed record OriginalQuery(byte[] Packet, WinDivertAddress Address);

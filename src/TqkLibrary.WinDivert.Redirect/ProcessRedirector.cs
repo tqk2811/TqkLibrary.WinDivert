@@ -309,11 +309,14 @@ public sealed class ProcessRedirector : IProcessRedirector
     private bool WantsTcp => (_options.Protocols & RedirectProtocol.Tcp) != 0;
     private bool WantsUdp => (_options.Protocols & RedirectProtocol.Udp) != 0;
 
+    // Both answer stages read inbound DNS, which the egress filter leaves out unless asked.
+    private bool CapturesDnsAnswers => _options.EnableDnsSniff || _options.StripEch != null;
+
     // The handle must capture UDP whenever a UDP middleware is active (DNS-over-HTTPS, the UDP
-    // block, answer sniffing), even if NAT itself only redirects TCP — otherwise those middlewares
+    // block, answer sniffing or rewriting), even if NAT itself only redirects TCP — otherwise those middlewares
     // would never see the packets they exist for.
     private bool CapturesUdp => WantsUdp
-        || WantsSecureDns || _options.BlockUnhandledTargetUdp || _options.EnableDnsSniff;
+        || WantsSecureDns || _options.BlockUnhandledTargetUdp || CapturesDnsAnswers;
 
     private void StartIpv4Pump(ISocketTracker tracker, RelayPorts ports)
     {
@@ -335,7 +338,7 @@ public sealed class ProcessRedirector : IProcessRedirector
 
         // Only what a stage on this handle can act on — see RedirectFilter.
         string filter = SplitsReplyLeg
-            ? RedirectFilter.BuildEgress(ipv6: false, tcp: false, udp: true, _options.EnableDnsSniff)
+            ? RedirectFilter.BuildEgress(ipv6: false, tcp: false, udp: true, CapturesDnsAnswers)
             : BuildRedirectFilter(ipv6: false, ports.Tcp, ports.Udp);
         _logger.LogDebug("opening IPv4 NETWORK handle, filter={Filter}", filter);
         IWinDivertHandle handle = OpenNetworkHandle(filter);
@@ -350,6 +353,7 @@ public sealed class ProcessRedirector : IProcessRedirector
             builder.Use(CreateDnsSniffMiddleware());
             _logger.LogDebug("DNS answer sniffing enabled");
         }
+        AddEchStripMiddleware(builder, tracker);
 
         // DNS-over-HTTPS runs before NAT so it claims DNS/53 first.
         if (WantsSecureDns) builder.Use(CreateSecureDnsMiddleware(tracker));
@@ -377,7 +381,7 @@ public sealed class ProcessRedirector : IProcessRedirector
         }
 
         string filter = SplitsReplyLeg
-            ? RedirectFilter.BuildEgress(ipv6: true, tcp: false, udp: true, _options.EnableDnsSniff)
+            ? RedirectFilter.BuildEgress(ipv6: true, tcp: false, udp: true, CapturesDnsAnswers)
             : BuildRedirectFilter(ipv6: true, ports.TcpV6, ports.UdpV6);
         _logger.LogDebug("opening IPv6 NETWORK handle for redirect, filter={Filter}", filter);
         IWinDivertHandle handle = OpenNetworkHandle(filter);
@@ -387,6 +391,7 @@ public sealed class ProcessRedirector : IProcessRedirector
         // DNS answers travelling over IPv6 name the same servers as the IPv4 ones; feeding them to
         // the same table is what lets a v6-only connection be routed by domain.
         if (_options.EnableDnsSniff) builder.Use(CreateDnsSniffMiddleware());
+        AddEchStripMiddleware(builder, tracker);
 
         // DNS-over-HTTPS before NAT, only machine-wide: then DNS/53 over IPv6 is answered over HTTPS
         // like IPv4. Tracked-only keeps the old behaviour — v6 DNS is NAT-routed like other UDP.
@@ -474,6 +479,13 @@ public sealed class ProcessRedirector : IProcessRedirector
         _ipv6Pump.Start();
     }
 
+    private void AddEchStripMiddleware(PacketPipelineBuilder builder, ISocketTracker tracker)
+    {
+        if (_options.StripEch is { } shouldStrip)
+            builder.Use(new DnsEchStripMiddleware(
+                tracker, shouldStrip, _loggerFactory.CreateLogger<DnsEchStripMiddleware>()));
+    }
+
     // A decider takes precedence over the fixed-resolver switches and is always machine-wide.
     private bool WantsSecureDns => _options.SecureDnsDecider != null || _options.EnableSecureDns;
 
@@ -485,11 +497,12 @@ public sealed class ProcessRedirector : IProcessRedirector
         => _options.SecureDnsDecider is { } decider
             ? new DnsOverHttpsMiddleware(
                 decider, tracker, _dnsMessageParser,
-                _loggerFactory.CreateLogger<DnsOverHttpsMiddleware>(), ReverseDns)
+                _loggerFactory.CreateLogger<DnsOverHttpsMiddleware>(), ReverseDns,
+                stripEch: _options.StripEch)
             : new DnsOverHttpsMiddleware(
                 _dnsResolver!, tracker, _dnsMessageParser,
                 _loggerFactory.CreateLogger<DnsOverHttpsMiddleware>(), ReverseDns,
-                scope: _options.SecureDnsScope);
+                scope: _options.SecureDnsScope, stripEch: _options.StripEch);
 
     private DnsAnswerSniffMiddleware CreateDnsSniffMiddleware()
         => new DnsAnswerSniffMiddleware(
@@ -555,7 +568,7 @@ public sealed class ProcessRedirector : IProcessRedirector
     private string BuildRedirectFilter(bool ipv6, int tcpRelayPort, int udpRelayPort)
         => RedirectFilter.Build(
             ipv6, WantsTcp, CapturesUdp, tcpRelayPort, udpRelayPort,
-            sniffDnsAnswers: _options.EnableDnsSniff,
+            sniffDnsAnswers: CapturesDnsAnswers,
             captureEverything: _options.ConfigureNetworkPipeline != null);
 
     /// <remarks>

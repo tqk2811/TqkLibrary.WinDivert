@@ -59,6 +59,16 @@ public sealed class RedirectOptions
     /// </summary>
     public UdpRejectPredicate? ShouldRejectUdp { get; set; }
 
+    /// <summary>
+    /// Consulted for DNS answers on their way to a process. Returning true makes the Encrypted
+    /// Client Hello keys in their HTTPS records unusable, so the client sends its real server
+    /// name. Null (the default) leaves every answer alone and captures nothing for it. Covers
+    /// plain DNS over UDP/53 and the answers secure DNS injects; IPv6 plain DNS only when
+    /// <see cref="Ipv6Mode"/> is Redirect. Not covered: answers to a redirected DNS flow, which come
+    /// back through the relay, and a DNS server on loopback.
+    /// </summary>
+    public EchStripPredicate? StripEch { get; set; }
+
     /// <summary>WinDivert NETWORK handle priority (-30000..30000; higher runs earlier).</summary>
     public short NetworkPriority { get; set; } = 100;
 

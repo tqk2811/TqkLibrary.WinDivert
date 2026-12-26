@@ -441,6 +441,52 @@ public class DnsOverHttpsMiddlewareTests
         Assert.Equal(1, resolver.Calls);
     }
 
+    // ---- ECH -------------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData(true, 0x0A)]    // the asker's process wants ECH gone
+    [InlineData(false, 0xFE)]
+    public async Task AnInjectedAnswerLosesItsEchKeyOnlyForTheProcessThatAsksFor(bool strip, int version)
+    {
+        byte[] answer = DnsMessageBuilder.Response(DnsMessageBuilder.HttpsRecord(DnsMessageBuilder.RealEchValue));
+        byte[] handedOut = (byte[])answer.Clone();
+        var injector = new RecordingInjector();
+        var tracker = new StubTracker { UdpOwner = (ClientV4, ClientPort, 4242u) };
+        var asked = new ConcurrentQueue<uint?>();
+        var middleware = new DnsOverHttpsMiddleware(
+            new StubResolver(answer), tracker, new DnsMessageParser(), NullLogger<DnsOverHttpsMiddleware>.Instance,
+            scope: DnsInterceptScope.WholeMachine,
+            stripEch: pid => { asked.Enqueue(pid); return strip; });
+
+        Invoke(middleware, Query(ClientV4, ServerV4, "example.com", injector));
+
+        (byte[] packet, _) = await injector.NextAsync();
+        int at = 28 + DnsMessageBuilder.IndexOf(handedOut, DnsMessageBuilder.RealEchValue);
+        Assert.Equal((byte)version, packet[at + 2]);
+        Assert.Equal(new uint?[] { 4242 }, asked);
+        Assert.Equal(handedOut, answer);  // the resolver's own array is never written
+    }
+
+    [Fact]
+    public async Task ADecidedQueryFromAnUnknownSocketStripsWithNoPid()
+    {
+        byte[] answer = DnsMessageBuilder.Response(DnsMessageBuilder.HttpsRecord(DnsMessageBuilder.RealEchValue));
+        var resolver = new StubResolver(answer);
+        var injector = new RecordingInjector();
+        var asked = new ConcurrentQueue<uint?>();
+        var middleware = new DnsOverHttpsMiddleware(
+            (in DnsQueryInfo _) => DnsQueryDecision.Resolve(resolver, false),
+            new StubTracker(), new DnsMessageParser(), NullLogger<DnsOverHttpsMiddleware>.Instance,
+            stripEch: pid => { asked.Enqueue(pid); return true; });
+
+        Invoke(middleware, Query(ClientV4, ServerV4, "example.com", injector));
+
+        (byte[] packet, _) = await injector.NextAsync();
+        int at = 28 + DnsMessageBuilder.IndexOf(answer, DnsMessageBuilder.RealEchValue);
+        Assert.Equal(0x0A, packet[at + 2]);
+        Assert.Equal(new uint?[] { null }, asked);
+    }
+
     // ---- helpers ---------------------------------------------------------------------------
 
     private static DnsOverHttpsMiddleware Create(DnsQueryDecider decider, ISocketTracker? tracker = null)

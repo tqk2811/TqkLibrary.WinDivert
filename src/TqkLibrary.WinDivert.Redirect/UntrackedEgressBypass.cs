@@ -13,6 +13,7 @@ namespace TqkLibrary.WinDivert.Redirect;
 /// Only valid for a pipeline made of the built-in stages, each of which was checked to pass such a
 /// packet untouched:
 ///   * DnsAnswerSniffMiddleware reads UDP from source port 53 only;
+///   * DnsEchStripMiddleware rewrites inbound UDP from source port 53 only;
 ///   * DnsOverHttpsMiddleware claims outbound UDP to port 53 only;
 ///   * NatRedirectMiddleware rewrites tracked egress and relay replies on loopback, holds untracked
 ///     SYNs, and passes any other untracked egress after asking for a background reconcile —
