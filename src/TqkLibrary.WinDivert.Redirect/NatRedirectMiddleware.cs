@@ -49,6 +49,18 @@ public sealed class NatRedirectMiddleware : IPacketMiddleware
     // Asked before a UDP flow is redirected; null redirects every one. See UdpRedirectPredicate.
     private readonly UdpRedirectPredicate? _shouldRedirectUdp;
 
+    // Asked for every tracked datagram; true refuses it. See UdpRejectPredicate.
+    private readonly UdpRejectPredicate? _shouldRejectUdp;
+    private readonly PortUnreachablePacketBuilder _unreachableBuilder = new PortUnreachablePacketBuilder();
+
+    // When each refused flow was last answered. A sender that ignores the answer and keeps sending
+    // must not cost a packet build and a driver send per datagram on the pump everyone shares; the
+    // first datagram is always answered, the rest at most once per interval (RFC 4443 2.4(f) asks
+    // for a limit as well). Cleared wholesale past the cap, like the escaped-flow sets.
+    private const long RejectAnswerIntervalMs = 200;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<FlowKey, long> _rejectAnswered = new();
+    private readonly SecureDns.Helpers.LogThrottle _rejectFailureThrottle = new(TimeSpan.FromSeconds(30));
+
     // The redirector's ROOT pid, used only as a fallback when the flow lookup misses. A redirector
     // can follow many pids, so the owner of the packet in hand comes from the tracker.
     private readonly uint _rootProcessId;
@@ -80,7 +92,8 @@ public sealed class NatRedirectMiddleware : IPacketMiddleware
         IReadOnlyCollection<ushort>? destinationPortFilter = null,
         bool blockEscapedFlows = false,
         UdpRedirectPredicate? shouldRedirectUdp = null,
-        EscapedFlowBlocklist? flowsToReset = null)
+        EscapedFlowBlocklist? flowsToReset = null,
+        UdpRejectPredicate? shouldRejectUdp = null)
     {
         _nat = nat ?? throw new ArgumentNullException(nameof(nat));
         _tracker = tracker ?? throw new ArgumentNullException(nameof(tracker));
@@ -92,6 +105,7 @@ public sealed class NatRedirectMiddleware : IPacketMiddleware
         _blockEscapedFlows = blockEscapedFlows;
         _shouldRedirectUdp = shouldRedirectUdp;
         _flowsToReset = flowsToReset;
+        _shouldRejectUdp = shouldRejectUdp;
         _dstPortFilter = (destinationPortFilter != null && destinationPortFilter.Count > 0)
             ? new HashSet<ushort>(destinationPortFilter)
             : null;
@@ -246,6 +260,15 @@ public sealed class NatRedirectMiddleware : IPacketMiddleware
         uint flowPid = isTcp
             ? (_tracker.TryGetTcpProcessId(tcpKey, out uint tcpPid) ? tcpPid : _rootProcessId)
             : (_tracker.TryGetUdpProcessId(srcIp, srcPort, out uint udpPid) ? udpPid : _rootProcessId);
+
+        // Refused before anything else is decided, and asked for every datagram rather than once
+        // per flow: a flow that already has a NAT entry is refused too.
+        if (!isTcp && _shouldRejectUdp != null && AsksToReject(flowPid, dstIp, dstPort, isIpv6))
+        {
+            RejectTowardsProcess(ctx, p);
+            ctx.Drop();
+            return;
+        }
 
         // The host may want this UDP flow left alone entirely — see UdpRedirectPredicate for why
         // "direct" is something only a non-redirected datagram can deliver.
@@ -482,6 +505,66 @@ public sealed class NatRedirectMiddleware : IPacketMiddleware
         }
     }
 
+    // A failure counts as "refuse": dropping costs a datagram, passing it could put on the wire
+    // exactly what the host meant to stop.
+    private bool AsksToReject(uint processId, IPAddress destination, ushort destinationPort, bool isIpv6)
+    {
+        try
+        {
+            return _shouldRejectUdp!(processId, destination, destinationPort, isIpv6);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "the UDP reject predicate threw for pid={Pid} -> {Destination}:{DestinationPort}; rejecting, which never leaks",
+                processId, destination, destinationPort);
+            return true;
+        }
+    }
+
+    // The ICMP error goes in the direction the peer's packets take: inbound, on the interface the
+    // datagram was leaving from. The datagram itself is dropped by the caller, whether or not the
+    // error could be built and injected.
+    private void RejectTowardsProcess(PacketContext ctx, ParsedPacket p)
+    {
+        var key = new FlowKey((byte)p.Protocol, p.Source, p.SourcePort, p.Destination, p.DestinationPort);
+        long now = Environment.TickCount64;
+        if (_rejectAnswered.TryGetValue(key, out long last) && now - last < RejectAnswerIntervalMs) return;
+        if (_rejectAnswered.Count >= MaxRememberedEscapedFlows) _rejectAnswered.Clear();
+        _rejectAnswered[key] = now;
+
+        try
+        {
+            byte[] unreachable = _unreachableBuilder.BuildUnreachableTowardsSender(p);
+            bool injected = ctx.Injector.Inject(unreachable, unreachable.Length, TowardsProcess(ctx, p));
+            if (_logger.IsEnabled(LogLevel.Trace))
+                _logger.LogTrace("  rejected udp {Source}:{SourcePort} -> {Destination}:{DestinationPort}, injected={Injected}",
+                    p.Source, p.SourcePort, p.Destination, p.DestinationPort, injected);
+            // Without the answer the sender retries into silence for seconds, which looks like a
+            // slow network rather than a refusal, so it has to be visible in the log.
+            if (!injected && _rejectFailureThrottle.TryEnter(out int heldBack))
+                _logger.LogWarning("the driver did not accept the ICMP answer to a rejected datagram for {Destination}:{DestinationPort}, win32={Win32}; the sender will time out instead ({HeldBack} more not logged)",
+                    p.Destination, p.DestinationPort, System.Runtime.InteropServices.Marshal.GetLastWin32Error(), heldBack);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "could not answer a rejected datagram to {Destination}:{DestinationPort}; dropping it only",
+                p.Destination, p.DestinationPort);
+        }
+    }
+
+    // The address of a packet injected as if it had arrived for the process.
+    private static WinDivertAddress TowardsProcess(PacketContext ctx, ParsedPacket p)
+    {
+        WinDivertAddress addr = default;
+        addr.Layer = WinDivertLayer.Network;
+        addr.Outbound = false;
+        addr.Loopback = false;
+        addr.IPv6 = p.IsIpv6;
+        addr.Network.IfIdx = ctx.Address.Network.IfIdx;
+        addr.Network.SubIfIdx = ctx.Address.Network.SubIfIdx;
+        return addr;
+    }
+
     // The opening SYN (no ACK): the only packet a flow can be captured from.
     private static bool IsHandshakeStart(ParsedPacket p) => p.Tcp.Syn && !p.Tcp.Ack;
 
@@ -548,15 +631,7 @@ public sealed class NatRedirectMiddleware : IPacketMiddleware
             return;
         }
 
-        WinDivertAddress addr = default;
-        addr.Layer = WinDivertLayer.Network;
-        addr.Outbound = false;
-        addr.Loopback = false;
-        addr.IPv6 = p.IsIpv6;
-        addr.Network.IfIdx = ctx.Address.Network.IfIdx;
-        addr.Network.SubIfIdx = ctx.Address.Network.SubIfIdx;
-
-        bool injected = ctx.Injector.Inject(reset, reset.Length, addr);
+        bool injected = ctx.Injector.Inject(reset, reset.Length, TowardsProcess(ctx, p));
 
         // Once per flow: the process may send a few more segments before it takes the reset in.
         if (_resetFlows.TryAdd(key, 0))

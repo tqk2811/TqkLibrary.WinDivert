@@ -503,7 +503,8 @@ public sealed class ProcessRedirector : IProcessRedirector
             _options.RedirectDestinationPorts,
             _options.BlockEscapedFlows,
             _options.ShouldRedirectUdp,
-            _escapedFlows);
+            _escapedFlows,
+            _options.ShouldRejectUdp);
 
     // The pump's fast path for packets no stage of a redirect pipeline would touch. Only for the
     // built-in stages: what a caller's own stage wants is unknowable, so with one configured every

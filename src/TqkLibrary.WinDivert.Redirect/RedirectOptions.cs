@@ -51,6 +51,14 @@ public sealed class RedirectOptions
     /// </remarks>
     public UdpRedirectPredicate? ShouldRedirectUdp { get; set; }
 
+    /// <summary>
+    /// Consulted for every datagram of a tracked UDP flow, before
+    /// <see cref="ShouldRedirectUdp"/>. Returning true drops it and injects an ICMP "port
+    /// unreachable" back to the process. Null (the default) refuses nothing. Only seen while
+    /// <see cref="Protocols"/> includes UDP.
+    /// </summary>
+    public UdpRejectPredicate? ShouldRejectUdp { get; set; }
+
     /// <summary>WinDivert NETWORK handle priority (-30000..30000; higher runs earlier).</summary>
     public short NetworkPriority { get; set; } = 100;
 

@@ -258,7 +258,7 @@ public class NatRedirectHeldSynTests
         return ctx;
     }
 
-    private sealed class RecordingInjector : IPacketInjector
+    internal sealed class RecordingInjector : IPacketInjector
     {
         private readonly BlockingCollection<(byte[], WinDivertAddress)> _sent = new();
 
@@ -299,6 +299,10 @@ public class NatRedirectHeldSynTests
 
         public void Track(FlowKey key) => _tracked[key] = 0;
 
+        private readonly ConcurrentDictionary<ushort, byte> _udpPorts = new();
+
+        public void TrackUdp(ushort localPort) => _udpPorts[localPort] = 0;
+
         private void Sweep()
         {
             Interlocked.Increment(ref _sweeps);
@@ -320,7 +324,7 @@ public class NatRedirectHeldSynTests
         public bool RemoveProcess(uint pid) => false;
         public bool IsTrackedProcess(uint pid) => false;
         public bool IsTrackedTcp(FlowKey key) => _tracked.ContainsKey(key);
-        public bool IsTrackedUdp(IPAddress localAddr, ushort localPort) => false;
+        public bool IsTrackedUdp(IPAddress localAddr, ushort localPort) => _udpPorts.ContainsKey(localPort);
 
         public bool TryGetTcpProcessId(FlowKey key, out uint processId)
         {
@@ -330,8 +334,8 @@ public class NatRedirectHeldSynTests
 
         public bool TryGetUdpProcessId(IPAddress localAddr, ushort localPort, out uint processId)
         {
-            processId = 0;
-            return false;
+            processId = 42;
+            return _udpPorts.ContainsKey(localPort);
         }
 
         // The old synchronous path: one sweep per call, reporting what it found.
