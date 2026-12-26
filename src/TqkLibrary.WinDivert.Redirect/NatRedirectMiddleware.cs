@@ -403,8 +403,8 @@ public sealed class NatRedirectMiddleware : IPacketMiddleware
     // except that nobody else waits behind it any more.
     //
     // While a flow's SYN is held, a retransmission of it is simply dropped: the held one will go
-    // out, and a second copy deciding in parallel could inject twice. Injected packets carry the
-    // impostor flag, which the handle's filter excludes, so they are not captured again.
+    // out, and a second copy deciding in parallel could inject twice. The driver does not
+    // hand injected packets back to a handle of the same priority, so they are not captured again.
     private void HoldSynForReconcile(PacketContext ctx, FlowKey key, byte proto, bool isIpv6, int expectedRelay)
     {
         ctx.Drop();

@@ -453,7 +453,7 @@ public sealed class ProcessRedirector : IProcessRedirector
 
     private void StartIpv6BlockPump(ISocketTracker tracker)
     {
-        const string filter = "ipv6 and (tcp or udp) and not impostor";
+        string filter = $"ipv6 and (tcp or udp) and {RedirectFilter.OriginFilter(udp: true)}";
         _logger.LogDebug("opening IPv6 NETWORK handle to block, filter={Filter}", filter);
         IWinDivertHandle handle = OpenNetworkHandle(filter);
 
@@ -473,7 +473,7 @@ public sealed class ProcessRedirector : IProcessRedirector
     // Only outbound DNS/53 is captured; everything else on IPv6 stays untouched.
     private void StartIpv6SecureDnsPump(ISocketTracker tracker)
     {
-        const string filter = "ipv6 and outbound and udp.DstPort == 53 and not impostor";
+        const string filter = "ipv6 and outbound and udp.DstPort == 53";
         _logger.LogDebug("opening IPv6 NETWORK handle for secure DNS, filter={Filter}", filter);
         IWinDivertHandle handle = OpenNetworkHandle(filter);
 

@@ -31,7 +31,7 @@ public class RedirectFilterTests
             sniffDnsAnswers: false, captureEverything: false);
 
         Assert.Equal(
-            $"{family} and (udp) and not impostor and ((outbound and not loopback) or (loopback and udp.SrcPort == 6000))",
+            $"{family} and (udp) and (not impostor or (udp and outbound and not loopback)) and ((outbound and not loopback) or (loopback and udp.SrcPort == 6000))",
             filter);
     }
 
@@ -44,7 +44,7 @@ public class RedirectFilterTests
             sniffDnsAnswers: false, captureEverything: false);
 
         Assert.Equal(
-            $"{family} and (tcp or udp) and not impostor and ((outbound and not loopback) or (loopback and tcp.SrcPort == 5000) or (loopback and udp.SrcPort == 6000))",
+            $"{family} and (tcp or udp) and (not impostor or (udp and outbound and not loopback)) and ((outbound and not loopback) or (loopback and tcp.SrcPort == 5000) or (loopback and udp.SrcPort == 6000))",
             filter);
     }
 
@@ -56,7 +56,7 @@ public class RedirectFilterTests
             sniffDnsAnswers: false, captureEverything: false);
 
         Assert.Equal(
-            "ip and (tcp or udp) and not impostor and ((outbound and not loopback) or (loopback and tcp.SrcPort == 5000))",
+            "ip and (tcp or udp) and (not impostor or (udp and outbound and not loopback)) and ((outbound and not loopback) or (loopback and tcp.SrcPort == 5000))",
             filter);
     }
 
@@ -81,7 +81,7 @@ public class RedirectFilterTests
         string filter = RedirectFilter.Build(ipv6, tcp: true, udp: true, tcpRelayPort: 5000, udpRelayPort: 6000,
             sniffDnsAnswers: false, captureEverything: true);
 
-        Assert.Equal($"{family} and (tcp or udp) and not impostor", filter);
+        Assert.Equal($"{family} and (tcp or udp) and (not impostor or (udp and outbound and not loopback))", filter);
     }
 
     // Split pair: the egress handle never sees the relay's loopback replies, so unrelated
@@ -93,7 +93,7 @@ public class RedirectFilterTests
     {
         string filter = RedirectFilter.BuildEgress(ipv6, tcp: true, udp: true, sniffDnsAnswers: false);
 
-        Assert.Equal($"{family} and (tcp or udp) and not impostor and ((outbound and not loopback))", filter);
+        Assert.Equal($"{family} and (tcp or udp) and (not impostor or (udp and outbound and not loopback)) and ((outbound and not loopback))", filter);
     }
 
     [Fact]
@@ -101,7 +101,7 @@ public class RedirectFilterTests
     {
         string filter = RedirectFilter.BuildEgress(ipv6: false, tcp: true, udp: true, sniffDnsAnswers: true);
 
-        Assert.Equal("ip and (tcp or udp) and not impostor and ((outbound and not loopback) or udp.SrcPort == 53)", filter);
+        Assert.Equal("ip and (tcp or udp) and (not impostor or (udp and outbound and not loopback)) and ((outbound and not loopback) or udp.SrcPort == 53)", filter);
     }
 
     [Fact]
@@ -111,7 +111,18 @@ public class RedirectFilterTests
         string udpFilter = RedirectFilter.BuildEgress(ipv6: false, tcp: false, udp: true, sniffDnsAnswers: true);
 
         Assert.Equal("ip and (tcp) and not impostor and ((outbound and not loopback))", tcpFilter);
-        Assert.Equal("ip and (udp) and not impostor and ((outbound and not loopback) or udp.SrcPort == 53)", udpFilter);
+        Assert.Equal("ip and (udp) and (not impostor or (udp and outbound and not loopback)) and ((outbound and not loopback) or udp.SrcPort == 53)", udpFilter);
+    }
+
+    // The first datagram of a UDP flow may come re-injected by another filter driver. Skipping it
+    // let every QUIC handshake out unseen.
+    [Fact]
+    public void OutboundUdpIsCapturedEvenWhenAnotherDriverInjectedIt()
+    {
+        Assert.Contains("or (udp and outbound and not loopback)",
+            RedirectFilter.BuildEgress(ipv6: false, tcp: false, udp: true, sniffDnsAnswers: true));
+        Assert.Contains("and not impostor and",
+            RedirectFilter.BuildEgress(ipv6: false, tcp: true, udp: false, sniffDnsAnswers: false));
     }
 
     [Theory]

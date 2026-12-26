@@ -19,6 +19,13 @@ namespace TqkLibrary.WinDivert.Redirect;
 /// Caller-supplied middlewares (<see cref="RedirectOptions.ConfigureNetworkPipeline"/>) may need
 /// anything, so with those present the broad filter is kept.
 /// <para>
+/// An "impostor" is a packet ANOTHER driver injected; the driver never hands a handle's own
+/// packets back to it. They are skipped, for fear of two drivers passing one packet to each other
+/// for ever, except for outbound UDP: a filter driver that inspects new flows holds the first
+/// datagram of each and re-injects it, so skipping those let the opening of every UDP flow out
+/// unseen. The driver lowers the TTL of an impostor each time, which ends such a loop.
+/// </para>
+/// <para>
 /// Without them the legs are split over two handles, each with its own pump thread
 /// (<see cref="BuildEgress"/> and <see cref="BuildRelayReply"/>): the reply leg carries everything a
 /// redirected process downloads — large loopback segments, each rewritten and re-checksummed — and
@@ -38,16 +45,16 @@ public static class RedirectFilter
     {
         string family = ipv6 ? "ipv6" : "ip";
         string protos = BuildProtoFilter(tcp, udp);
-        // `not impostor` avoids re-capturing packets we reinjected ourselves, which would loop.
+        string origin = OriginFilter(udp);
         if (captureEverything || !(tcp || udp))
-            return $"{family} and ({protos}) and not impostor";
+            return $"{family} and ({protos}) and {origin}";
 
         var legs = new List<string> { "(outbound and not loopback)" };
         if (tcp && tcpRelayPort != 0) legs.Add($"(loopback and tcp.SrcPort == {tcpRelayPort})");
         if (udp && udpRelayPort != 0) legs.Add($"(loopback and udp.SrcPort == {udpRelayPort})");
         if (udp && sniffDnsAnswers) legs.Add("udp.SrcPort == 53");
 
-        return $"{family} and ({protos}) and not impostor and ({string.Join(" or ", legs)})";
+        return $"{family} and ({protos}) and {origin} and ({string.Join(" or ", legs)})";
     }
 
     /// <summary>
@@ -58,11 +65,12 @@ public static class RedirectFilter
     {
         string family = ipv6 ? "ipv6" : "ip";
         string protos = BuildProtoFilter(tcp, udp);
-        if (!(tcp || udp)) return $"{family} and ({protos}) and not impostor";
+        string origin = OriginFilter(udp);
+        if (!(tcp || udp)) return $"{family} and ({protos}) and {origin}";
 
         var legs = new List<string> { "(outbound and not loopback)" };
         if (udp && sniffDnsAnswers) legs.Add("udp.SrcPort == 53");
-        return $"{family} and ({protos}) and not impostor and ({string.Join(" or ", legs)})";
+        return $"{family} and ({protos}) and {origin} and ({string.Join(" or ", legs)})";
     }
 
     /// <summary>
@@ -80,6 +88,10 @@ public static class RedirectFilter
         string family = ipv6 ? "ipv6" : "ip";
         return $"{family} and not impostor and ({string.Join(" or ", legs)})";
     }
+
+    /// <summary>Which packets injected by other drivers to take; see the remarks on the class.</summary>
+    internal static string OriginFilter(bool udp)
+        => udp ? "(not impostor or (udp and outbound and not loopback))" : "not impostor";
 
     private static string BuildProtoFilter(bool tcp, bool udp)
     {

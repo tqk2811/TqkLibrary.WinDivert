@@ -34,8 +34,8 @@ namespace TqkLibrary.WinDivert.SecureDns;
 ///
 /// Plain-DNS fallback (decider mode): a failed lookup re-sends the original query packet, with the
 /// address it was captured with, through the same injector the pump uses to pass packets on — the
-/// very send <c>next(ctx)</c> would have caused — so the handle's <c>not impostor</c> filter keeps
-/// it from being captured again.
+/// very send <c>next(ctx)</c> would have caused — and the driver does not hand a
+/// handle's own packets back to it.
 /// </remarks>
 public sealed class DnsOverHttpsMiddleware : IPacketMiddleware
 {

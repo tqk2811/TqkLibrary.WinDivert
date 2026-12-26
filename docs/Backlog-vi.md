@@ -20,9 +20,16 @@ Phần lớn mục chuyển từ backlog của app ProxyDivert ngày 2026-11-08.
 
 ### [Vừa] Datagram UDP đầu tiên của socket mới vẫn lọt ở cổng không được canh
 
-- **Vấn đề:** datagram đầu tới tầng NETWORK trước sự kiện SOCKET, nên ra ngoài bằng IP thật. `UntrackedUdpGate` chỉ giữ ở các cổng trong `HoldUntrackedUdpPorts` (app đặt 443); cổng khác, kể cả 53, vẫn lọt. Tiến trình chưa được gắn lúc quét bảng kernel cũng lọt ở mọi cổng.
+- **Vấn đề:** datagram đầu có thể tới tầng NETWORK trước sự kiện SOCKET, khi đó nó ra ngoài bằng IP thật (chưa đo tần suất: các ca lọt đo được ngày 2026-12-26 là do bộ lọc `not impostor`, đã sửa). `UntrackedUdpGate` chỉ giữ ở các cổng trong `HoldUntrackedUdpPorts` (app đặt 443); cổng khác, kể cả 53, vẫn lọt. Tiến trình chưa được gắn lúc quét bảng kernel cũng lọt ở mọi cổng.
 - **Hướng làm:** thêm cổng 53 sau khi đo độ trễ DNS của app khác; giữ mọi cổng thì đo thêm game và cuộc gọi.
 - **Vị trí:** `src/TqkLibrary.WinDivert.Redirect/UntrackedUdpGate.cs`, `NatRedirectMiddleware.cs` (`HoldUdpForReconcile`).
+- **Ngày ghi:** 2026-12-26.
+
+### [Thấp] TCP và chiều loopback vẫn bỏ qua gói do driver khác bơm lại
+
+- **Vấn đề:** bộ lọc chỉ bắt gói `impostor` cho UDP chiều ra. SYN hoặc gói trả lời của relay mà bị driver khác giữ rồi bơm lại thì pump không thấy. Chưa gặp: log ngày 2026-12-26 có đủ SYN của Chrome.
+- **Hướng làm:** gặp máy bị thì nới `RedirectFilter.OriginFilter`, kiểm vòng lặp giữa hai driver trước.
+- **Vị trí:** `src/TqkLibrary.WinDivert.Redirect/RedirectFilter.cs`.
 - **Ngày ghi:** 2026-12-26.
 
 ### Test filter chưa kiểm được cú pháp với driver
