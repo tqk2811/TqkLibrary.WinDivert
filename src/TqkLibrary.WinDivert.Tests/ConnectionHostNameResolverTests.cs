@@ -58,6 +58,35 @@ public class ConnectionHostNameResolverTests
         Assert.Null(table.Resolve(Destination));
     }
 
+    // With ECH the visible SNI is the provider's public name. Believing it replaced the real name
+    // learned for the address, and a rule naming the site stopped matching.
+    [Fact]
+    public async Task AnEchOuterNameDoesNotReplaceTheNameLearnedForTheAddress()
+    {
+        var table = new ReverseDnsTable();
+        table.Add(Destination, "real.example", TimeSpan.FromMinutes(5));
+        var resolver = new ConnectionHostNameResolver(new StubInspector("cloudflare-ech.com"), table);
+
+        using var connection = await ConnectionToAsync(Destination);
+
+        Assert.Equal("real.example", await resolver.TryResolveAsync(connection));
+        Assert.Equal("real.example", table.Resolve(Destination));
+    }
+
+    [Theory]
+    [InlineData("cloudflare-ech.com")]
+    [InlineData("Cloudflare-ECH.com")]
+    public async Task AnEchOuterNameAloneIsReportedButTeachesNothing(string outerName)
+    {
+        var table = new ReverseDnsTable();
+        var resolver = new ConnectionHostNameResolver(new StubInspector(outerName), table);
+
+        using var connection = await ConnectionToAsync(Destination);
+
+        Assert.Equal(outerName, await resolver.TryResolveAsync(connection));
+        Assert.Null(table.Resolve(Destination));
+    }
+
     // A redirected connection needs a real accepted socket to wrap; loopback gives us one without
     // the driver being involved.
     private static async Task<RedirectedTcpConnection> ConnectionToAsync(IPAddress destination)

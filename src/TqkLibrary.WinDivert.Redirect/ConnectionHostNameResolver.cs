@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -20,6 +21,11 @@ namespace TqkLibrary.WinDivert.Redirect;
 /// no rule at all, and traffic the user asked to be tunnelled leaves direct with the real address
 /// on it while the TCP half of the same site rides the tunnel.
 /// </para>
+/// <para>
+/// One kind of SNI is not the client's words: with Encrypted Client Hello the visible name is the
+/// provider's public (outer) name, shared by every site behind it. Such a name is never written
+/// into the table, and whatever is already known about the address is preferred over it.
+/// </para>
 /// </remarks>
 public sealed class ConnectionHostNameResolver : IConnectionHostNameResolver
 {
@@ -30,6 +36,11 @@ public sealed class ConnectionHostNameResolver : IConnectionHostNameResolver
     /// the QUIC attempt a browser makes right after the TCP connection it learned Alt-Svc from.
     /// </summary>
     public static readonly TimeSpan DefaultLearnedNameLifetime = TimeSpan.FromMinutes(2);
+
+    // ECH outer names, recognised by the name itself: the presence of the ECH extension says
+    // nothing, because browsers also send a random (GREASE) one alongside a perfectly real SNI.
+    private static readonly HashSet<string> EchPublicNames
+        = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "cloudflare-ech.com" };
 
     private readonly IHostNameInspector _inspector;
     private readonly IReverseDnsTable? _reverseDns;
@@ -66,6 +77,11 @@ public sealed class ConnectionHostNameResolver : IConnectionHostNameResolver
             .ConfigureAwait(false);
         if (!string.IsNullOrEmpty(peeked))
         {
+            // Nothing known about the address leaves the outer name, which is still the honest
+            // thing to show; it is just not something to remember or to let replace a real name.
+            if (EchPublicNames.Contains(peeked!))
+                return _reverseDns?.Resolve(connection.OriginalDestination.Address) ?? peeked;
+
             _reverseDns?.Add(connection.OriginalDestination.Address, peeked!, _learnedNameLifetime);
             return peeked;
         }
